@@ -2244,18 +2244,29 @@ func (s *server) groupModeReply(fields []string, msg review.MessageContext) botR
 // refreshReply refreshes one review (or all non-archived reviews) against its
 // PR and task, and reports what changed.
 func (s *server) refreshReply(target string, msg review.MessageContext) botReply {
+	var summary string
 	if target == "all" {
 		reqs, results, err := s.reviews.RefreshAll(msg)
 		if err != nil {
 			return botReply{text: "Refresh failed: " + err.Error()}
 		}
-		return botReply{text: s.reviews.FormatRefreshAll(reqs, results)}
+		summary = s.reviews.FormatRefreshAll(reqs, results)
+	} else {
+		req, res, err := s.reviews.Refresh(target, msg)
+		if err != nil {
+			return botReply{text: "Refresh failed: " + err.Error()}
+		}
+		summary = s.reviews.FormatRefreshResult(req, res)
 	}
-	req, res, err := s.reviews.Refresh(target, msg)
-	if err != nil {
-		return botReply{text: "Refresh failed: " + err.Error()}
+	// Reuse the active reviews list after synchronization, so the table reflects
+	// newly archived or reopened reviews. Bound the card description separately
+	// from the text fallback and avoid interpreting remote errors as markdown.
+	list := s.reviewsReply("")
+	if list.table != nil {
+		list.table.Description = strings.ReplaceAll(escapeMarkdown(limitPRText(summary, 1800)), "\n", "  \n")
 	}
-	return botReply{text: s.reviews.FormatRefreshResult(req, res)}
+	list.text = summary + "\n\n" + list.text
+	return list
 }
 
 // threadsReply renders every chat thread a review was requested in. Each row is

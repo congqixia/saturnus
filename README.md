@@ -120,7 +120,7 @@ Supported text commands:
 - `/sat retry <review_id>` — retry a failed review, or re-run a successful one after its PR head commit moved
 - `/sat reset <review_id>` — reset the tool session and queue a fresh review context, even if the PR head is unchanged
 - `/sat post <review_id>` — publish a review's findings as GitHub inline comments (plus the verdict review); for reviews whose findings were never posted (feature off at the time, or a posting failure)
-- `/sat refresh <review_id|all>` — re-sync PR/task state: archive merged/closed PRs (and complete their task), restore reopened PRs, sync new reviewer comments to the task
+- `/sat refresh <review_id|all>` — re-sync PR/task state and show the refresh result with the updated active reviews table
 - `/sat act <review_id> <instruction>` — resume the review's tool session to act on the PR (e.g. post inline comments for selected issues, work out concrete code for an issue); the agent output is sent back to the chat
 - `/sat threads <review_id>` — list every chat thread a review was requested in
 - `/sat describe review <review_id>` — show full details of one review (as a card), including the run history

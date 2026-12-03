@@ -19,6 +19,7 @@ import (
 
 // jobKindReconcile triggers a scheduler sweep through the control queue.
 const jobKindReconcile = "reconcile"
+const jobKindCleanupDispatch = "dispatch_cleanup"
 
 // scheduler dispatches review and reaction jobs to remote workers, falling back
 // to the server's own local executor, and recovers orphans when workers go
@@ -29,6 +30,7 @@ type scheduler struct {
 	hub               *worker.Hub
 	onlineWindow      time.Duration
 	reconcileEvery    time.Duration
+	cleanupEvery      time.Duration
 	onWorkerHeartbeat func()
 
 	jobs      chan jobRef
@@ -52,6 +54,7 @@ func newScheduler(svc *review.Service, st *store.Store) *scheduler {
 		st:             st,
 		onlineWindow:   90 * time.Second,
 		reconcileEvery: 30 * time.Second,
+		cleanupEvery:   24 * time.Hour,
 		jobs:           make(chan jobRef, 256),
 	}
 }
@@ -75,6 +78,24 @@ func (s *scheduler) Notify(kind, id string) {
 func (s *scheduler) Run(ctx context.Context) {
 	ticker := time.NewTicker(s.reconcileEvery)
 	defer ticker.Stop()
+	if s.cleanupEvery > 0 && s.svc.Enabled() {
+		cleanupDone := make(chan struct{})
+		go func() {
+			defer close(cleanupDone)
+			ticker := time.NewTicker(s.cleanupEvery)
+			defer ticker.Stop()
+			for {
+				s.queueSessionCleanups(ctx)
+				s.Notify(jobKindCleanupDispatch, "")
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		defer func() { <-cleanupDone }()
+	}
 	// Initial sweep: recover orphans and dispatch everything pending.
 	s.reconcile()
 	for {
@@ -91,6 +112,8 @@ func (s *scheduler) Run(ctx context.Context) {
 
 func (s *scheduler) handle(j jobRef) {
 	switch j.kind {
+	case jobKindCleanupDispatch:
+		s.dispatchSessionCleanups(j.id)
 	case jobKindReconcile:
 		s.reconcile()
 	case workerproto.JobReaction:
@@ -172,6 +195,17 @@ func (s *scheduler) OnEvent(ctx context.Context, workerID string, frame workerpr
 				s.Notify(jobKindReconcile, "")
 			}
 		}
+	case workerproto.EvSessionCleaned:
+		var result workerproto.SessionCleanupResult
+		if err := frame.Decode(&result); err != nil {
+			return err
+		}
+		log.Printf("review session cleanup worker=%s review=%s pass=%d deleted=%d error=%q", workerID, frame.ReviewID, result.Pass, result.Deleted, result.Error)
+		if err := s.st.FinishSessionCleanup(ctx, workerID, frame.ReviewID, result.Pass, result.Error == ""); err != nil {
+			log.Printf("record session cleanup: %v", err)
+			return err
+		}
+		s.Notify(jobKindCleanupDispatch, workerID)
 	case workerproto.EvCancelAck:
 		s.hub.ClearInFlight(workerID, frame.ReviewID)
 	case workerproto.EvError:
@@ -497,6 +531,7 @@ func (s *scheduler) reconcile() {
 	for _, reac := range s.st.ListPendingReactions() {
 		s.dispatchReaction(reac.ID)
 	}
+	s.dispatchSessionCleanups("")
 }
 
 // reconcileWorker cross-checks a (re)connecting worker's reported in-flight
@@ -533,4 +568,33 @@ func (s *scheduler) workerHealthy(workerID string, now time.Time) bool {
 	}
 	last := s.hub.LastSeen(workerID)
 	return !last.IsZero() && now.Sub(last) < s.onlineWindow
+}
+
+func (s *scheduler) queueSessionCleanups(ctx context.Context) {
+	n, err := s.svc.QueueSessionCleanups(ctx, "all")
+	if err != nil || n > 0 {
+		log.Printf("scheduled review session cleanups queued=%d error=%v", n, err)
+	}
+}
+
+func (s *scheduler) dispatchSessionCleanups(onlyWorker string) {
+	if !s.svc.Enabled() {
+		return
+	}
+	for _, w := range s.st.ListOnlineWorkers(s.onlineWindow) {
+		if onlyWorker != "" && onlyWorker != w.ID {
+			continue
+		}
+		caps, err := w.CapabilitiesDecoded()
+		if err != nil || !caps.SessionCleanup || !s.workerHealthy(w.ID, time.Now()) {
+			continue
+		}
+		items, err := s.st.ClaimSessionCleanups(context.Background(), w.ID, time.Now(), caps.SessionCleanupRetry)
+		if err == nil && len(items) > 0 {
+			err = s.hub.Send(w.ID, workerproto.NewFrame(workerproto.CmdCleanSessions, "", items))
+		}
+		if err != nil {
+			log.Printf("dispatch session cleanup worker=%s: %v", w.ID, err)
+		}
+	}
 }

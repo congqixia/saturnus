@@ -531,6 +531,16 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_review_requests_created ON review_requests(created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_review_requests_status ON review_requests(status, created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_review_requests_thread ON review_requests(thread_id)`,
+		`CREATE TABLE IF NOT EXISTS review_session_cleanups (
+			review_id TEXT NOT NULL REFERENCES review_requests(id) ON DELETE CASCADE,
+			worker_id TEXT NOT NULL,
+			pass INTEGER NOT NULL DEFAULT 0,
+			done INTEGER NOT NULL DEFAULT 0,
+			leased INTEGER NOT NULL DEFAULT 0,
+			retry_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY(review_id, worker_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_review_session_cleanups_pending ON review_session_cleanups(worker_id, done, retry_at)`,
 		`CREATE TABLE IF NOT EXISTS review_contexts (
 			review_id TEXT PRIMARY KEY REFERENCES review_requests(id) ON DELETE CASCADE,
 			context_id TEXT NOT NULL,
@@ -696,6 +706,8 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"agents", "role", "TEXT NOT NULL DEFAULT ''"},
 		{"agents", "capabilities", "TEXT NOT NULL DEFAULT ''"},
 		{"agents", "worker_token", "TEXT NOT NULL DEFAULT ''"},
+		{"review_session_cleanups", "pass", "INTEGER NOT NULL DEFAULT 0"},
+		{"review_requests", "pr_state", "TEXT NOT NULL DEFAULT ''"},
 		{"review_requests", "worker_id", "TEXT NOT NULL DEFAULT ''"},
 		{"review_runs", "worker_id", "TEXT NOT NULL DEFAULT ''"},
 		{"review_reactions", "worker_id", "TEXT NOT NULL DEFAULT ''"},

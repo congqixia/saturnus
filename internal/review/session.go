@@ -20,9 +20,11 @@ func CaptureSessionID(ctx context.Context, tool, repoRoot, reviewID string) stri
 	return CaptureContextSessionID(ctx, tool, repoRoot, reviewID, "")
 }
 
+const reviewTitlePrefix = "saturnus-review-"
+
 // SessionTitle isolates reset contexts while preserving legacy titles.
 func SessionTitle(reviewID, contextID string) string {
-	title := "saturnus-review-" + reviewID
+	title := reviewTitlePrefix + reviewID
 	if contextID != "" {
 		title += "-" + contextID
 	}

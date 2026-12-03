@@ -1236,9 +1236,9 @@ func (s *Service) Act(ctx MessageContext, reviewID, instruction string) (store.R
 		if sessionID == "" {
 			sessionID = s.captureSessionID(repoRoot, req.ID)
 		}
-		if sessionID == "" {
-			return store.ReviewReaction{}, errors.New("review has no tool session to continue; run the review first")
-		}
+	}
+	if sessionID == "" {
+		return store.ReviewReaction{}, errors.New("review has no tool session to continue; run the review first")
 	}
 	reac, err := s.store.CreateReaction(store.ReviewReaction{
 		ReviewID:     reviewID,

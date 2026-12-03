@@ -118,6 +118,7 @@ Supported text commands:
 - `/sat review <pr-url> @user` — start the review but attribute the requester to the @mentioned user (e.g. when the request came to you by DM instead of the bot). `@all` and the bot itself are ignored; for chats where the user can't be @mentioned (e.g. a p2p chat with the bot) pass the open_id instead: `/sat review <pr-url> ou_xxx`
 - `/sat review <review_id>`
 - `/sat retry <review_id>` — retry a failed review, or re-run a successful one after its PR head commit moved
+- `/sat clean-sessions <review_id|all>` — retry OpenCode session cleanup for one merged, archived review, or queue outstanding cleanups with `all`
 - `/sat reset <review_id>` — reset the tool session and queue a fresh review context, even if the PR head is unchanged
 - `/sat post <review_id>` — publish a review's findings as GitHub inline comments (plus the verdict review); for reviews whose findings were never posted (feature off at the time, or a posting failure)
 - `/sat refresh <review_id|all>` — re-sync PR/task state and show the refresh result with the updated active reviews table
@@ -581,6 +582,34 @@ reviews always retry, successful ones only when the head changed. Retries keep
 the previous tool session (`session_id`), so the run resumes the same review
 conversation via `opencode run --auto --session <id> --title ...`.
 
+### Clean up archived review sessions
+
+Cleanup requires both an archived review and a confirmed `MERGED` PR. A closed,
+unmerged PR keeps its sessions. For older archives, the server uses a stored
+merge observation or looks up the PR state with `gh`. An unavailable state
+lookup leaves the sessions in place. A reviewer can queue a single review with
+`/sat clean-sessions <review_id>` or the existing backlog with
+`/sat clean-sessions all`. Naming a review ID queues another pass on workers
+that already finished cleaning that review. Pending and running jobs keep their
+place. The worker lists the sessions again, so a repeat pass may delete zero
+sessions. Bulk and scheduled scans skip completed jobs. The reply counts jobs
+queued by this command. Pending or running reviews and reactions are skipped.
+Open PRs keep their sessions for `/sat act` and `/sat retry`.
+
+The server scans at startup and every 24 hours. Set
+`SATURNUS_REVIEW_SESSION_CLEANUP_INTERVAL` on the server to a Go duration
+such as `6h`, or `0` for manual scheduling only. Upgrade the server and remote
+OpenCode workers to enable manual retries. Each worker advertises cleanup support
+when its configured executable is named `opencode`.
+
+The server finds the workers that executed the review, its runs and its reactions.
+Each worker lists root sessions in the configured checkout and matches the exact
+Saturnus review title or one of its reset contexts. This includes old sessions
+whose ID never reached the server. For each matching ID the worker runs
+`opencode session delete <sessionID>`. The queue survives server restarts and
+worker disconnects. Worker errors appear in the server log and are retried.
+Reviews, findings, run history and transcripts remain available in Saturnus.
+
 ### Reset a review's tool context
 
 Use `/sat reset <review_id>` when the saved tool session is bound to an expired
@@ -593,7 +622,7 @@ Reset preserves the review ID, PR, requester, linked threads, prior findings,
 run history and reaction history. Current verdict/output/publish markers are
 cleared as for a normal re-run. The new session starts with a fresh conversation;
 existing structured findings are still supplied for tracking across review rounds.
-Old tool sessions and historical run session IDs are retained rather than deleted.
+Old tool sessions remain available until archived-review cleanup. Historical run session IDs are retained.
 
 Each reset persists a new `context_id` in SQLite and isolates discovery with a
 title such as `saturnus-review-<review_id>-<context_id>`. A reset context never

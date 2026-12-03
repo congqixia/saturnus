@@ -49,6 +49,9 @@ func TestFileReposRegisteredAsWorkerCapabilities(t *testing.T) {
 	}
 	select {
 	case req := <-requests:
+		if !req.Capabilities.SessionCleanup || !req.Capabilities.SessionCleanupRetry {
+			t.Fatal("OpenCode worker did not advertise session cleanup and retry support")
+		}
 		if req.Capabilities.RepoCollisionPolicy != repopolicy.Worktree {
 			t.Fatalf("collision policy missing from registration: %+v", req.Capabilities)
 		}

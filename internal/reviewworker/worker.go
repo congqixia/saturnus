@@ -37,6 +37,7 @@ type Config struct {
 
 // Worker executes jobs dispatched by the server.
 type Worker struct {
+	cleanupMu sync.Mutex
 	repoGuard repopolicy.Guard
 	cfg       Config
 	client    *worker.Client
@@ -165,6 +166,12 @@ func (w *Worker) onCommand(ctx context.Context, frame workerproto.Frame) error {
 			return err
 		}
 		w.dispatch(ctx, p)
+	case workerproto.CmdCleanSessions:
+		var batch []workerproto.ReviewCleanup
+		if err := frame.Decode(&batch); err != nil {
+			return err
+		}
+		go w.cleanSessions(ctx, batch)
 	case workerproto.CmdCancel:
 		var p workerproto.CancelPayload
 		_ = frame.Decode(&p)

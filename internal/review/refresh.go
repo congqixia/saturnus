@@ -102,7 +102,7 @@ func (s *Service) syncReview(ctx context.Context, id string, info PRInfo) (store
 	// Checkpoint local state after a cancelled remote call; shutdown waits for it.
 	checkpoint, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	saved, err := s.store.SaveReviewSync(checkpoint, before, req)
+	saved, err := s.store.SaveReviewSync(checkpoint, before, req, info.State)
 	if err != nil {
 		return req, result, err
 	}

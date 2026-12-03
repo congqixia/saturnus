@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -114,6 +115,7 @@ func loadRepos(inline, file string) (map[string]string, error) {
 // with its issued worker token.
 func register(serverURL, workerID, registerKey, tool string, repos map[string]string, gh bool, maxConcurrent int, github *ghinfo.Info, policy repopolicy.Policy) (store.Agent, error) {
 	host, _ := os.Hostname()
+	supportsCleanup := filepath.Base(tool) == "opencode"
 	req := registerRequest{
 		Agent: store.Agent{
 			ID:      workerID,
@@ -128,6 +130,8 @@ func register(serverURL, workerID, registerKey, tool string, repos map[string]st
 			ToolVersion:         env("SATURNUS_REVIEW_TOOL_VERSION", ""),
 			GH:                  gh,
 			ContextReset:        true,
+			SessionCleanup:      supportsCleanup,
+			SessionCleanupRetry: supportsCleanup,
 			GitHub:              github,
 			MaxConcurrent:       maxConcurrent,
 			RepoCollisionPolicy: policy,

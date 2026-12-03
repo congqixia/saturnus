@@ -20,20 +20,22 @@ const MaxMessageBytes = 8 * 1024 * 1024
 
 // Command types sent from the server to a worker.
 const (
-	CmdClaim  = "claim"
-	CmdCancel = "cancel"
-	CmdPing   = "ping"
+	CmdClaim         = "claim"
+	CmdCancel        = "cancel"
+	CmdPing          = "ping"
+	CmdCleanSessions = "clean_sessions"
 )
 
 // Event types sent from a worker to the server.
 const (
-	EvHello     = "hello"
-	EvHeartbeat = "heartbeat"
-	EvProgress  = "progress"
-	EvStarted   = "started"
-	EvComplete  = "complete"
-	EvCancelAck = "cancel_ack"
-	EvError     = "error"
+	EvHello          = "hello"
+	EvHeartbeat      = "heartbeat"
+	EvProgress       = "progress"
+	EvStarted        = "started"
+	EvComplete       = "complete"
+	EvCancelAck      = "cancel_ack"
+	EvError          = "error"
+	EvSessionCleaned = "session_cleaned"
 )
 
 // Job kinds dispatched to workers.
@@ -154,4 +156,19 @@ type CancelPayload struct {
 type ErrorPayload struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
+}
+
+// ReviewCleanup authorizes deletion of this review's root sessions in the
+// named checkout on the addressed worker.
+type ReviewCleanup struct {
+	ReviewID string `json:"review_id"`
+	Repo     string `json:"repo"`
+	// Pass is zero for the initial cleanup and increases for each manual retry.
+	Pass int64 `json:"pass,omitempty"`
+}
+
+type SessionCleanupResult struct {
+	Pass    int64  `json:"pass,omitempty"`
+	Deleted int    `json:"deleted"`
+	Error   string `json:"error,omitempty"`
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,7 +69,21 @@ func TestDistributedReviewEndToEnd(t *testing.T) {
 state="` + filepath.Join(filepath.Dir(tool), "sessions.json") + `"
 if [ "$1" = --version ]; then echo 1.19.0; exit 0; fi
 if [ "$1 $2" = "session list" ]; then
-  if [ -f "$state" ]; then cat "$state"; else printf '[]\n'; fi
+  printf '['
+  sep=""
+  for meta in "$state".ses-* "$state".ses_*; do
+    [ -f "$meta" ] || continue
+    printf '%s' "$sep"
+    cat "$meta"
+    sep=","
+  done
+  printf ']\n'
+  exit 0
+fi
+if [ "$1 $2" = "session delete" ]; then
+  [ "$#" = 3 ] && [ -f "$state.$3" ] || exit 1
+  rm "$state.$3"
+  printf '%s\n' "$3" >> "$state.deleted"
   exit 0
 fi
 if [ "$1" = export ]; then cat "$state.info"; exit 0; fi
@@ -80,6 +95,7 @@ for arg in "$@"; do
 done
 session=ses_remote-1
 case "$title" in *-ctx_*) session=ses-reset ;; esac
+printf '{"id":"%s","title":"%s","directory":"%s"}' "$session" "$title" "$PWD" > "$state.$session"
 printf '{"info":{"id":"%s","title":"%s","directory":"%s"}}\n' "$session" "$title" "$PWD" > "$state.info"
 printf '{"type":"step_start","sessionID":"%s"}\n' "$session"
 url=$(printf '%s\n' "$@" | grep -oE 'https?://[^ ]*/api/reviews/[^ ]*/result[^ ]*' | head -n1)
@@ -128,6 +144,7 @@ exit 0
 
 	sched := newScheduler(svc, st)
 	sched.onlineWindow = 60 * time.Second
+	sched.cleanupEvery = 100 * time.Millisecond
 	svc.SetJobSink(sched.Notify)
 	svc.SetRepoProvider(sched)
 	recorder := &recordingWorkerHandler{Handler: sched}
@@ -136,11 +153,12 @@ exit 0
 	})
 	sched.SetHub(hub)
 	srv.hub = hub
+	srv.scheduler = sched
 	defer hub.Close()
 
 	// Register the remote worker with its capabilities and token.
 	if _, err := st.RegisterWorker(store.Agent{ID: "wrk-test", Name: "review-worker", Type: "review-worker", Host: "test-host"},
-		store.WorkerCapabilities{Repos: map[string]string{repo: checkout}, Tool: tool, MaxConcurrent: 1, ContextReset: true}); err != nil {
+		store.WorkerCapabilities{Repos: map[string]string{repo: checkout}, Tool: tool, MaxConcurrent: 1, ContextReset: true, SessionCleanup: true, SessionCleanupRetry: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SetWorkerToken("wrk-test", "test-token"); err != nil {
@@ -333,6 +351,64 @@ exit 0
 	runs = svc.ListRuns(created.ID)
 	if len(runs) != 3 || runs[2].SessionID != "ses-reset" {
 		t.Fatalf("new session not recorded in remote run: %+v", runs)
+	}
+
+	// A closed PR is archived but still owns its sessions. Only a confirmed
+	// merge lets the periodic scheduler clean both the current and old context.
+	// Simulate an old worker/process that created a root but never reported its ID.
+	statePrefix := filepath.Join(filepath.Dir(tool), "sessions.json.")
+	for _, entry := range []struct{ id, title, dir string }{
+		{"ses_orphan", review.SessionTitle(created.ID, ""), checkout},
+		{"ses_foreign", review.SessionTitle(created.ID+"0", ""), checkout},
+		{"ses_other_checkout", review.SessionTitle(created.ID, ""), t.TempDir()},
+	} {
+		raw, err := json.Marshal(map[string]string{"id": entry.id, "title": entry.title, "directory": entry.dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePrefix+entry.id, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.SyncPR(ctx, repo, 1, review.PRInfo{State: "CLOSED"}); err != nil {
+		t.Fatal(err)
+	}
+	if reply := srv.handleBotCommand("/sat clean-sessions "+created.ID, review.MessageContext{SenderOpenID: "ou_user"}); !contains(reply.text, "requires MERGED") {
+		t.Fatalf("closed PR: %s", reply.text)
+	}
+	if err := svc.SyncPR(ctx, repo, 1, review.PRInfo{State: "MERGED"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		out, _ := os.ReadFile(filepath.Join(filepath.Dir(tool), "sessions.json.deleted"))
+		return contains(string(out), "ses_remote-1\n") && contains(string(out), "ses-reset\n") && contains(string(out), "ses_orphan\n")
+	})
+	for _, id := range []string{"ses_foreign", "ses_other_checkout"} {
+		if _, err := os.Stat(statePrefix + id); err != nil {
+			t.Fatalf("unrelated session %s: %v", id, err)
+		}
+	}
+	// A matching session discovered after the original pass can be removed
+	// by naming the review. Wait for the initial worker ACK before requeue.
+	lateID := "ses_late"
+	raw, err := json.Marshal(map[string]string{"id": lateID, "title": review.SessionTitle(created.ID, ""), "directory": checkout})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePrefix+lateID, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		reply := srv.handleBotCommand("/sat clean-sessions "+created.ID, review.MessageContext{SenderOpenID: "ou_user"})
+		return contains(reply.text, "Queued 1 ")
+	})
+	waitFor(t, 5*time.Second, func() bool {
+		out, _ := os.ReadFile(filepath.Join(filepath.Dir(tool), "sessions.json.deleted"))
+		return contains(string(out), lateID+"\n")
+	})
+	cleaned, err := svc.Get(created.ID)
+	if err != nil || cleaned.Status != "archived" || cleaned.SessionID != "" || cleaned.Verdict != fresh.Verdict || len(svc.ListRuns(created.ID)) != 3 {
+		t.Fatalf("cleanup changed review history: %+v %v", cleaned, err)
 	}
 }
 

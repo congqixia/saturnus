@@ -55,11 +55,11 @@ func (s *Store) PatchTask(id string, title, status, description *string) (Task, 
 
 // SaveReviewSync uses optimistic concurrency and only owns synchronization fields.
 // A retry/worker or another writer moving the record makes the caller defer.
-func (s *Store) SaveReviewSync(ctx context.Context, before, after ReviewRequest) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE review_requests SET status=?, archived_at=?, pr_head_commit=?,
+func (s *Store) SaveReviewSync(ctx context.Context, before, after ReviewRequest, prState string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE review_requests SET status=?, pr_state=?, archived_at=?, pr_head_commit=?,
  title=?, base_branch=?, refreshed_at=?, task_synced_at=?, updated_at=?
  WHERE id=? AND status=? AND updated_at=?`,
-		after.Status, nullableTimeText(after.ArchivedAt), after.PrHeadCommit, after.Title, after.BaseBranch,
+		after.Status, prState, nullableTimeText(after.ArchivedAt), after.PrHeadCommit, after.Title, after.BaseBranch,
 		nullableTimeText(after.RefreshedAt), nullableTimeText(after.TaskSyncedAt), timeText(time.Now().UTC()),
 		before.ID, before.Status, timeText(before.UpdatedAt))
 	if err != nil {

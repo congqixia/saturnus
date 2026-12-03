@@ -45,7 +45,8 @@ type server struct {
 	botUsers  []string
 	botOpenID string
 	// hub is the WebSocket control channel for remote review workers.
-	hub *worker.Hub
+	hub       *worker.Hub
+	scheduler *scheduler
 	// workerRegisterKey authenticates worker registration when set.
 	workerRegisterKey string
 	// workerOnlineWindow bounds how long a worker's heartbeat stays fresh; a
@@ -137,6 +138,7 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	// connected workers over WebSocket, falling back to the local executor.
 	sched := newScheduler(s.reviews, st)
 	sched.onlineWindow = s.workerOnlineWindow
+	sched.cleanupEvery = envDuration("SATURNUS_REVIEW_SESSION_CLEANUP_INTERVAL", 24*time.Hour)
 	sched.onWorkerHeartbeat = s.workerAlerts.Notify
 	s.reviews.SetJobSink(sched.Notify)
 	s.reviews.SetRepoProvider(sched)
@@ -148,6 +150,7 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 		return err == nil && agent.WorkerToken != "" && agent.WorkerToken == token
 	})
 	sched.SetHub(s.hub)
+	s.scheduler = sched
 	defer s.hub.Close()
 
 	s.reviews.Start()
@@ -1017,7 +1020,7 @@ func isReviewRequest(text string) bool {
 	fields := strings.Fields(strings.TrimSpace(text))
 	if len(fields) >= 2 && fields[0] == "/sat" {
 		switch fields[1] {
-		case "review", "retry", "reset", "refresh", "act", "threads", "describe", "findings", "notifications", "reply", "post", "pr", "prs":
+		case "review", "retry", "reset", "clean-sessions", "refresh", "act", "threads", "describe", "findings", "notifications", "reply", "post", "pr", "prs":
 			return true
 		}
 	}
@@ -2742,6 +2745,18 @@ func (s *server) handleBotCommand(text string, msg review.MessageContext) botRep
 			return botReply{text: "Retry failed: " + err.Error()}
 		}
 		return botReply{text: "Retry started " + req.ID + " (" + req.PRURL + ")"}
+	case "clean-sessions":
+		if len(fields) != 3 {
+			return botReply{text: "Usage: /sat clean-sessions <review_id|all>"}
+		}
+		n, err := s.reviews.RequestSessionCleanup(context.Background(), fields[2], msg.SenderOpenID)
+		if err != nil {
+			return botReply{text: fmt.Sprintf("Queued %d worker cleanup job(s). %v", n, err)}
+		}
+		if s.scheduler != nil {
+			s.scheduler.Notify(jobKindCleanupDispatch, "")
+		}
+		return botReply{text: fmt.Sprintf("Queued %d worker cleanup job(s) for %s.", n, fields[2])}
 	case "reset":
 		if len(fields) != 3 {
 			return botReply{text: "Usage: /sat reset <review_id>"}

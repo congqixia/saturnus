@@ -27,6 +27,7 @@ var satHelpModules = []satHelpModule{
 		{"/sat reviews all|archived", "list PR reviews including archived, or only archived"},
 		{"/sat review <pr-url|review_id> [@user]", "start a review (optionally attribute the requester to @user), or show one review by id"},
 		{"/sat retry <review_id>", "retry a failed review, or re-run after the PR head changed"},
+		{"/sat clean-sessions <review_id|all>", "clean an archived review with a merged PR, including previously completed cleanups; all queues only new jobs"},
 		{"/sat reset <review_id>", "reset the tool session and queue a fresh review context, even when the PR head is unchanged"},
 		{"/sat post <review_id>", "publish the review's findings as GitHub inline comments (plus the verdict review); for reviews whose findings were never posted"},
 		{"/sat refresh <review_id|all>", "sync PR/task state: archive merged/closed PRs, complete their task, append reviewer comments to the task"},

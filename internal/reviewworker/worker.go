@@ -359,12 +359,15 @@ func (w *Worker) runReview(ctx context.Context, p workerproto.JobPayload) {
 		return
 	}
 
-	logFile, err := openLog(w.cfg.LogDir, p.ReviewID)
+	logFile, runLogFile, err := openLog(w.cfg.LogDir, p.ReviewID, p.RunID)
 	if err != nil {
 		w.complete(p, false, head, "", "", "prepare log: "+err.Error())
 		return
 	}
 	defer logFile.Close()
+	if runLogFile != nil {
+		defer runLogFile.Close()
+	}
 
 	jobCtx, cancel := context.WithTimeout(ctx, w.jobTimeout(p.Timeout))
 	defer cancel()
@@ -380,6 +383,9 @@ func (w *Worker) runReview(ctx context.Context, p workerproto.JobPayload) {
 		}
 		mu.Unlock()
 		_, _ = logFile.WriteString(line)
+		if runLogFile != nil {
+			_, _ = runLogFile.WriteString(line)
+		}
 		shouldFlush := false
 		mu.Lock()
 		if time.Since(lastFlush) >= 5*time.Second {
@@ -430,18 +436,24 @@ func (w *Worker) runReaction(ctx context.Context, p workerproto.JobPayload) {
 	// text (quotes, backslashes, whitespace) survives verbatim.
 	args := []string{"run", "--auto", "--session", p.SessionID, "--format", "json", "--title", review.SessionTitle(p.ReviewID, p.ContextID), review.IsolationPrompt(w.cfg.RepoCollisionPolicy, dir, p.ReviewID) + p.Instruction}
 
-	logFile, err := openLog(w.cfg.LogDir, p.ReactionID)
+	logFile, runLogFile, err := openLog(w.cfg.LogDir, p.ReactionID, p.RunID)
 	if err != nil {
 		w.complete(p, false, "", "", "", "prepare log: "+err.Error())
 		return
 	}
 	defer logFile.Close()
+	if runLogFile != nil {
+		defer runLogFile.Close()
+	}
 
 	jobCtx, cancel := context.WithTimeout(ctx, w.jobTimeout(p.Timeout))
 	defer cancel()
 
 	sink := func(line string) {
 		_, _ = logFile.WriteString(line)
+		if runLogFile != nil {
+			_, _ = runLogFile.WriteString(line)
+		}
 	}
 	event := w.jobEvent("tool_started", "running", p)
 	event.Tool, event.LogPath = w.cfg.Tool, logFile.Name()
@@ -470,17 +482,32 @@ func (w *Worker) jobTimeout(t time.Duration) time.Duration {
 	return t
 }
 
-func openLog(logDir, id string) (*os.File, error) {
+// openLog opens a job's transcript log files. The primary file is named after
+// the job id (<id>.log) and always points at the latest execution; when runID
+// is set, a per-run copy (<id>-<runID>.log) is also written and preserved
+// across retries, so a failed run's transcript survives being overwritten by
+// the next run. The per-run copy is best-effort: a write failure there never
+// fails the job.
+func openLog(logDir, id, runID string) (*os.File, *os.File, error) {
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	path := filepath.Join(logDir, id+".log")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	latest, err := os.OpenFile(filepath.Join(logDir, id+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	_, _ = fmt.Fprintf(f, "== run %s started %s ==\n", id, time.Now().UTC().Format(time.RFC3339))
-	return f, nil
+	header := fmt.Sprintf("== run %s started %s ==\n", id, time.Now().UTC().Format(time.RFC3339))
+	_, _ = latest.WriteString(header)
+	if runID == "" {
+		return latest, nil, nil
+	}
+	runLog, err := os.OpenFile(filepath.Join(logDir, id+"-"+runID+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "saturnus-worker: open per-run log %s-%s: %v\n", id, runID, err)
+		return latest, nil, nil
+	}
+	_, _ = runLog.WriteString(header)
+	return latest, runLog, nil
 }
 
 // discoverInRepoGuide reads a repo-local review guide if present, mirroring the

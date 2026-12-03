@@ -271,6 +271,12 @@ func (s *Service) ResultToken() string {
 	return s.cfg.ResultToken
 }
 
+// LogDir returns the configured transcript log directory. Per-run transcripts
+// are kept as <review_id>-<run_id>.log alongside the latest <review_id>.log.
+func (s *Service) LogDir() string {
+	return s.cfg.LogDir
+}
+
 // RepoList returns the locally configured repo names (owner/name).
 func (s *Service) RepoList() []string {
 	repos := make([]string, 0, len(s.cfg.Repos))
@@ -1543,13 +1549,16 @@ func (s *Service) process(id string) {
 		return
 	}
 
-	logFile, err := openReviewLog(s.cfg.LogDir, req.ID)
+	logFile, runLogFile, err := openReviewLog(s.cfg.LogDir, req.ID, run.ID)
 	if err != nil {
 		s.finish(&req, "failed", "", "prepare log: "+err.Error())
 		s.notifyReviewer(req)
 		return
 	}
 	defer logFile.Close()
+	if runLogFile != nil {
+		defer runLogFile.Close()
+	}
 
 	var mu sync.Mutex
 	var progress string
@@ -1562,6 +1571,9 @@ func (s *Service) process(id string) {
 			progress = progress[:maxResultBytes]
 		}
 		_, _ = logFile.WriteString(line)
+		if runLogFile != nil {
+			_, _ = runLogFile.WriteString(line)
+		}
 		mu.Unlock()
 
 		flushMu.Lock()
@@ -1622,17 +1634,32 @@ func (s *Service) process(id string) {
 	s.notifyReviewer(req, run.ID)
 }
 
-func openReviewLog(logDir, id string) (*os.File, error) {
+// openReviewLog opens a review's transcript log files. The primary file is
+// named after the review id (<id>.log) and always points at the latest run;
+// when runID is set, a per-run copy (<id>-<runID>.log) is also written and
+// preserved across retries, so a failed run's transcript survives being
+// overwritten by the next run. The per-run copy is best-effort: a write
+// failure there never fails the review.
+func openReviewLog(logDir, id, runID string) (*os.File, *os.File, error) {
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	path := filepath.Join(logDir, id+".log")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	latest, err := os.OpenFile(filepath.Join(logDir, id+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	_, _ = fmt.Fprintf(f, "== run %s started %s ==\n", id, time.Now().UTC().Format(time.RFC3339))
-	return f, nil
+	header := fmt.Sprintf("== run %s started %s ==\n", id, time.Now().UTC().Format(time.RFC3339))
+	_, _ = latest.WriteString(header)
+	if runID == "" {
+		return latest, nil, nil
+	}
+	runLog, err := os.OpenFile(filepath.Join(logDir, id+"-"+runID+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		logf("open per-run review log %s-%s: %v", id, runID, err)
+		return latest, nil, nil
+	}
+	_, _ = runLog.WriteString(header)
+	return latest, runLog, nil
 }
 
 func (s *Service) finish(req *store.ReviewRequest, status, result, errText string) {
@@ -2159,13 +2186,16 @@ func (s *Service) processReaction(id string) {
 	ctx, cancel := context.WithTimeout(s.ctx, s.cfg.Timeout)
 	defer cancel()
 
-	logFile, err := openReviewLog(s.cfg.LogDir, reac.ID)
+	logFile, runLogFile, err := openReviewLog(s.cfg.LogDir, reac.ID, "")
 	if err != nil {
 		s.finishReaction(&reac, "failed", "", "prepare log: "+err.Error())
 		s.notifyReaction(reac)
 		return
 	}
 	defer logFile.Close()
+	if runLogFile != nil {
+		defer runLogFile.Close()
+	}
 
 	// The instruction is passed as a single argv element so arbitrary reviewer
 	// text (quotes, backslashes, whitespace) survives verbatim.
@@ -2188,6 +2218,9 @@ func (s *Service) processReaction(id string) {
 			progress = progress[:maxResultBytes]
 		}
 		_, _ = logFile.WriteString(line)
+		if runLogFile != nil {
+			_, _ = runLogFile.WriteString(line)
+		}
 		mu.Unlock()
 
 		flushMu.Lock()

@@ -2341,7 +2341,7 @@ func (s *server) describeReviewReply(id string) botReply {
 		content += "\n\n**Context**: " + escapeMarkdown(contextID)
 	}
 	if len(runs) > 0 {
-		content += "\n\n" + formatReviewRuns(runs)
+		content += "\n\n" + formatReviewRuns(runs, s.reviews.LogDir())
 	}
 	if reacs := s.reviews.ListReactions(req.ID); len(reacs) > 0 {
 		content += "\n\n" + formatReviewReactions(reacs)
@@ -2360,7 +2360,7 @@ func (s *server) describeReviewReply(id string) botReply {
 		text += "\nSummary: " + review.FindingText(req.Summary, 1000)
 	}
 	if len(runs) > 0 {
-		text += "\n\n" + formatReviewRuns(runs)
+		text += "\n\n" + formatReviewRuns(runs, s.reviews.LogDir())
 	}
 	return botReply{
 		text: text,
@@ -2373,7 +2373,7 @@ func (s *server) describeReviewReply(id string) botReply {
 
 // formatReviewRuns renders a review's run history as a markdown table, so
 // every execution (initial + retries, each with its head commit) is visible.
-func formatReviewRuns(runs []store.ReviewRun) string {
+func formatReviewRuns(runs []store.ReviewRun, logDir string) string {
 	var b strings.Builder
 	b.WriteString("**Runs**:\n")
 	b.WriteString("| # | Status | Worker | Head | Retry reason | Started |\n")
@@ -2388,6 +2388,13 @@ func formatReviewRuns(runs []store.ReviewRun) string {
 			started = run.StartedAt.Local().Format("2006-01-02 15:04:05")
 		}
 		fmt.Fprintf(&b, "| %d | %s | %s | `%s` | %s | %s |\n", run.Seq, run.Status, markdownTableCell(review.WorkerLabel(run.Status, run.WorkerID)), head, markdownTableCell(run.RetryReason), started)
+	}
+	if logDir != "" {
+		logs := make([]string, 0, len(runs))
+		for _, run := range runs {
+			logs = append(logs, "`"+filepath.Join(logDir, run.ReviewID+"-"+run.ID+".log")+"`")
+		}
+		b.WriteString("\nLogs: " + strings.Join(logs, ", ") + "\n")
 	}
 	return b.String()
 }

@@ -67,11 +67,11 @@ func TestReviewCommandsShowWorkerAndHost(t *testing.T) {
 
 func TestExecutionHistoryShowsEachWorkersIdentity(t *testing.T) {
 	runs := formatReviewRuns([]store.ReviewRun{
-		{Seq: 1, Status: "failed", WorkerID: "wrk-old"},
-		{Seq: 2, Status: "running", WorkerID: "wrk-new"},
-		{Seq: 3, Status: "succeeded"},
-	})
-	for _, want := range []string{"| Worker |", "wrk-old", "wrk-new", "server (local)"} {
+		{Seq: 1, Status: "failed", WorkerID: "wrk-old", ReviewID: "rvw_t", ID: "run_a"},
+		{Seq: 2, Status: "running", WorkerID: "wrk-new", ReviewID: "rvw_t", ID: "run_b"},
+		{Seq: 3, Status: "succeeded", ReviewID: "rvw_t", ID: "run_c"},
+	}, "/var/log/saturnus")
+	for _, want := range []string{"| Worker |", "wrk-old", "wrk-new", "server (local)", "Logs:", "run_a.log", "run_b.log", "run_c.log"} {
 		if !strings.Contains(runs, want) {
 			t.Fatalf("run history omitted %q: %s", want, runs)
 		}

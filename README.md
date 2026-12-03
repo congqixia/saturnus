@@ -252,7 +252,7 @@ Environment variables:
 | `SATURNUS_REVIEW_TASK_DUE_HOURS` | 24 | task due offset in hours |
 | `SATURNUS_REVIEW_TASK_GROUP` | - | task group (任务分组) name tasks are filed under; Saturnus looks it up and creates it if missing (needs `task:tasklist:read/write`) |
 | `SATURNUS_REVIEW_TASK_GROUP_ID` | - | pin an existing task group by guid, bypassing the name lookup/create |
-| `SATURNUS_REVIEW_LOG_DIR` | `<tmp>/saturnus-review-logs` | per-review transcript logs |
+| `SATURNUS_REVIEW_LOG_DIR` | `<tmp>/saturnus-review-logs` | per-review transcript logs; each run also keeps a `<review_id>-<run_id>.log` copy |
 | `SATURNUS_REVIEW_GUIDES` | - | per-repo review guide files: `owner/repo=/path/to/guide.txt,...` |
 | `SATURNUS_REVIEW_RESULT_API_URL` | - | callback the review tool POSTs the structured result to (see below); may contain `{review_id}`, e.g. `http://127.0.0.1:8787/api/reviews/{review_id}/result` |
 | `SATURNUS_REVIEW_RESULT_TOKEN` | - | optional bearer token the result endpoint requires; echoed into the tool prompt so the POST can authenticate |
@@ -310,7 +310,7 @@ Worker environment variables:
 | `SATURNUS_REVIEW_GH` | 1 | worker has `gh` available (used to resolve PR head/title) |
 | `SATURNUS_WORKER_MAX_CONCURRENT` | 1 | concurrent reviews per worker |
 | `SATURNUS_REVIEW_REPO_COLLISION_POLICY` | mutex | same-repo collision policy on this worker; CLI override: `-repo-collision-policy worktree` |
-| `SATURNUS_REVIEW_LOG_DIR` | `<tmp>/saturnus-review-logs` | per-review transcript logs on the worker |
+| `SATURNUS_REVIEW_LOG_DIR` | `<tmp>/saturnus-review-logs` | per-review transcript logs on the worker; each run keeps a `<review_id>-<run_id>.log` copy |
 
 Workers also accept `-repos-file /path/to/repos.json` and the legacy `-repos`
 option. Each command-line option overrides its corresponding environment variable;
@@ -387,6 +387,11 @@ flushed into `result_text` roughly every 5 seconds (poll
 `GET /api/reviews/{id}` to watch progress), and the full line-by-line
 transcript is written to `<SATURNUS_REVIEW_LOG_DIR>/<review_id>.log`. The
 review detail (and the bot result message) includes the `log=` path.
+
+Each run also keeps its own transcript at
+`<SATURNUS_REVIEW_LOG_DIR>/<review_id>-<run_id>.log` so a failed or timed-out
+run's log survives the next run (which truncates the `<review_id>.log`).
+`/sat describe review` lists these per-run log paths in its Runs section.
 
 Server and worker process logs include `review_task` lifecycle events with
 `review_id`, `worker_id`, `kind`, `repo`, `pr_number` and `status`; review runs

@@ -1133,3 +1133,77 @@ Optional checks can be excluded from the local CI aggregate by exact name using
 `SATURNUS_PRS_BYPASS_FILE`. Their original results remain visible. See
 [PR CI monitoring and bypass](docs/pr-ci-monitoring.md) for configuration,
 commands, API behavior, and the [example policy](pr-check-bypass.example.json).
+
+## Report module (collector item reports)
+
+The `report` module periodically discovers events through the `chiron` CLI
+(currently `chiron changes`, i.e. org instance change events) for each
+configured collector **item** and notifies configured recipients on Lark —
+either explicit users (DM) or groups (chat_id). An item is the unit a
+collector watches; for `changes` an item is an org (its item_id is the org
+id). Items are command-configured into the store (`report_items`, per
+collector) — no JSON file, no `SATURNUS_REPORT_ORGS`/`_ORGS_FILE`. With nothing
+configured, reports go **only as DM to `SATURNUS_COMMAND_ALLOWED_USERS`**. The
+first run only records a watermark so a fresh server does not flood recipients
+with historical events.
+
+### Configuration
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `SATURNUS_REPORT_ENABLED` | 0 | module master switch |
+| `SATURNUS_REPORT_COLLECTORS` | `changes` | collector names to run |
+| `SATURNUS_REPORT_CHIRON_BIN` | `chiron` | chiron executable |
+| `SATURNUS_REPORT_INTERVAL` | `15m` | tick interval; `0` disables scheduling |
+| `SATURNUS_REPORT_TIMEOUT` | `1m` | per-collector run timeout |
+| `SATURNUS_REPORT_OPS_TOKEN` | – | module-level Ops API key fallback (before ambient `CHIRON_OPS_TOKEN`) |
+| `SATURNUS_REPORT_OPS_BASE` | chiron default | module-level Ops API base URL fallback (before ambient `CHIRON_OPS_BASE`) |
+| `SATURNUS_REPORT_RECIPIENT_OPEN_IDS` | – | DM recipient fallback (command-set store wins) |
+| `SATURNUS_REPORT_CHAT_IDS` | – | group recipient fallback (command-set store wins) |
+| `SATURNUS_COMMAND_ALLOWED_USERS` | – | default DM recipients when nothing is configured |
+| `SATURNUS_REPORT_REPORT_MODE_GROUPS` | 0 | also send to `report`-mode groups |
+| `SATURNUS_REPORT_BACKFILL_ON_START` | 0 | notify the first window instead of only recording the watermark |
+| `SATURNUS_REPORT_DRY_RUN` | 0 | log instead of send |
+
+The watched items and their per-item Ops credentials are command-configured
+(`/sat report item add …`) and persisted in `report_items`, not env. Per item,
+the token/base resolve in this order (`Config.ResolveOps`): the item's
+`ops_token_env` (env var name reference) → the item's literal `ops_token` →
+module-level `SATURNUS_REPORT_OPS_TOKEN`/`_BASE` → ambient
+`CHIRON_OPS_TOKEN`/`CHIRON_OPS_BASE`. An item with no resolvable token is
+skipped at run time (logged), never blocking the rest of the pass. `chiron
+changes` reads credentials only from environment variables; the report module
+injects the resolved token/base into the child process at spawn time (the
+token is never logged or placed on the command line). Literal tokens are never
+echoed by commands and never serialized in status payloads.
+
+### Commands
+
+| command | meaning |
+| --- | --- |
+| `/sat report` | run one manual report pass now and reply with a summary |
+| `/sat report status` | show switch, interval, collectors, items, recipients (with scope), per-item resolved targets, and watermarks |
+| `/sat report item` | list command-configured collector items |
+| `/sat report item add <collector> <item_id> [--ops-token-env NAME] [--ops-token VALUE] [--ops-base URL]` | add an item for a collector (for `changes` the item_id is an org id); token as env var reference or literal, never echoed |
+| `/sat report item rm <collector> <item_id>` | remove an item |
+| `/sat report preview <collector> <item_id> --since <RFC3339> [--until <RFC3339>]` | collect one item over an explicit window and render to this chat (read-only: no send, no watermark/dedup change) |
+| `/sat report skip` | list per-collector action skip rules (those actions are dropped from reports) |
+| `/sat report skip add <collector> <action>` | skip events of one action type (exact match) for every item of a collector |
+| `/sat report skip rm <collector> <action>` | remove a skip rule |
+| `/sat report recipients` | list command-set recipients (dm + chat) |
+| `/sat report recipients add dm [item_id] <@user\|ou_xxx>` | add a DM recipient (item_id scopes it to one item) |
+| `/sat report recipients add chat [item_id] [chat_id]` | add a group recipient (chat_id optional inside a group; item_id scopes it) |
+| `/sat report recipients rm dm [item_id] <ou_xxx>` | remove a DM recipient |
+| `/sat report recipients rm chat [item_id] <chat_id>` | remove a group recipient |
+
+All report commands are gated by `SATURNUS_COMMAND_ALLOWED_USERS`. Each item
+has its own DM/group list: recipients are persisted in `report_recipients`
+(empty `item_id` = global, non-empty = that item only, scoped by item_id alone
+— no collector dimension), and an item's report goes only to its own
+recipients. Per item, per kind, first non-empty wins: the item's own stored
+list → the global stored list → env fallback
+(`SATURNUS_REPORT_RECIPIENT_OPEN_IDS` / `SATURNUS_REPORT_CHAT_IDS`) → default
+(DM to `SATURNUS_COMMAND_ALLOWED_USERS`). With nothing configured, reports go
+only as DM to the command-allowed users.
+`GET /api/report/status` exposes the same status payload as `/sat report status`.
+See [Periodic Report Module](docs/plan/report.md) for the full design.

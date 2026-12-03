@@ -686,6 +686,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		)`,
 	}
 	statements = append(statements, pullRequestSchema...)
+	statements = append(statements, reportSchema...)
 	for _, stmt := range statements {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return err
@@ -759,7 +760,84 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	return s.migrateReportItems(ctx)
+}
+
+// migrateReportItems moves the report module to item-based identity. The
+// report_watermarks / report_recipients tables previously keyed on an org
+// column; when one is present the table is rebuilt with the column renamed to
+// item_id (the data is copied across). report_items itself is created by the
+// schema statements, so an existing database only needs the renames.
+func (s *Store) migrateReportItems(ctx context.Context) error {
+	for _, t := range []string{"report_watermarks", "report_recipients"} {
+		has, err := s.tableHasColumn(ctx, t, "org")
+		if err != nil {
+			return err
+		}
+		if !has {
+			continue
+		}
+		if err := s.renameReportOrgColumn(ctx, t); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// renameReportOrgColumn rebuilds one org-keyed report table as item-keyed:
+// the data is copied into a scratch clone with org renamed to item_id, the
+// old table is dropped, the canonical schema is recreated (with the primary
+// key), and the clone's rows are copied back.
+func (s *Store) renameReportOrgColumn(ctx context.Context, table string) error {
+	clone := table + "_clone"
+	cols := map[string]string{
+		"report_watermarks": "org AS item_id, collector, last_after, updated_at",
+		"report_recipients": "org AS item_id, kind, recipient, added_by, created_at",
+	}[table]
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE `+clone+` AS SELECT `+cols+` FROM `+table); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `DROP TABLE `+table); err != nil {
+		return err
+	}
+	ddl := map[string]string{
+		"report_watermarks": reportWatermarksSchema,
+		"report_recipients": reportRecipientsSchema,
+	}[table]
+	if _, err := s.db.ExecContext(ctx, ddl); err != nil {
+		return err
+	}
+	dstCols := map[string]string{
+		"report_watermarks": "item_id, collector, last_after, updated_at",
+		"report_recipients": "item_id, kind, recipient, added_by, created_at",
+	}[table]
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO `+table+`(`+dstCols+`) SELECT `+dstCols+` FROM `+clone); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DROP TABLE `+clone)
+	return err
+}
+
+// tableHasColumn reports whether a table currently has a column.
+func (s *Store) tableHasColumn(ctx context.Context, table, column string) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) ensureColumn(ctx context.Context, table, column, definition string) error {

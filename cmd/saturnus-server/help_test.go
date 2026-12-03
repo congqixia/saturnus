@@ -15,7 +15,7 @@ func TestHelpDirectory(t *testing.T) {
 			t.Fatalf("%s: missing directory card: %+v", command, reply)
 		}
 		for _, text := range []string{reply.text, reply.md.Content} {
-			for _, module := range []string{"review", "pr", "task", "session", "admin"} {
+			for _, module := range []string{"review", "pr", "task", "session", "report", "admin"} {
 				if !strings.Contains(text, "/sat help "+module) {
 					t.Errorf("%s: directory missing module %s", command, module)
 				}
@@ -37,6 +37,7 @@ func TestHelpModules(t *testing.T) {
 		{"pr", "/sat prs [refresh|all]"},
 		{"task", "/sat task create <issue-url>"},
 		{"session", "/sat approve <request_id>"},
+		{"report", "/sat report item add <collector> <item_id> [--ops-token-env NAME] [--ops-token VALUE] [--ops-base URL]"},
 		{"admin", "/sat group [chat_id]"},
 	} {
 		t.Run(tc.module, func(t *testing.T) {

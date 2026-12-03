@@ -27,6 +27,7 @@ import (
 	"saturnus/internal/prs"
 	"saturnus/internal/repoconfig"
 	"saturnus/internal/repopolicy"
+	"saturnus/internal/report"
 	"saturnus/internal/review"
 	"saturnus/internal/store"
 	"saturnus/internal/tasks"
@@ -51,6 +52,7 @@ type server struct {
 	// review owned by a worker offline longer than this is requeued.
 	workerOnlineWindow time.Duration
 	workerAlerts       *workermonitor.Monitor
+	reports            *report.Service
 }
 
 const shutdownTimeout = 15 * time.Second
@@ -85,6 +87,10 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	if err != nil {
 		return err
 	}
+	reportCfg, err := reportConfig()
+	if err != nil {
+		return err
+	}
 	st, err := store.Open(data)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
@@ -112,6 +118,7 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 		botOpenID:          resolveBotOpenID(larkClient),
 		workerRegisterKey:  os.Getenv("SATURNUS_WORKER_REGISTER_KEY"),
 		workerOnlineWindow: envDuration("SATURNUS_WORKER_ONLINE_WINDOW", 90*time.Second),
+		reports:            report.New(st, larkClient, reportCfg),
 	}
 	taskCfg.Context = ctx
 	taskCfg.Lark = larkClient
@@ -152,6 +159,8 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	defer stopPRs()
 	stopWorkerAlerts := s.workerAlerts.Start(ctx)
 	defer stopWorkerAlerts()
+	stopReport := s.reports.Start(ctx)
+	defer stopReport()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
@@ -193,6 +202,7 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	mux.HandleFunc("POST /api/tasks/{task_id}/refresh", s.refreshTask)
 	mux.HandleFunc("POST /api/tasks/{task_id}/lark-sync", s.syncTaskLark)
 	mux.HandleFunc("PATCH /api/tasks/{task_id}", s.updateTask)
+	mux.HandleFunc("GET /api/report/status", s.reportStatusAPI)
 	mux.HandleFunc("POST /lark/events", s.larkEvents)
 	mux.Handle("/", spaFileServer(staticDir))
 
@@ -2825,6 +2835,8 @@ func (s *server) handleBotCommand(text string, msg review.MessageContext) botRep
 			}
 		}
 		return s.clusterActionsReply(fields[2], hours)
+	case "report":
+		return s.reportCommand(fields, text, msg)
 	default:
 		return botReply{text: "Unknown command. Type /sat help to see command modules."}
 	}

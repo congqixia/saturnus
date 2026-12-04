@@ -84,7 +84,7 @@ func ValidateSession(ctx context.Context, tool, repoRoot, reviewID, contextID, s
 	if err != nil {
 		return fmt.Errorf("detect session protocol: %w", err)
 	}
-	major, err := strconv.Atoi(strings.SplitN(strings.TrimPrefix(strings.TrimSpace(string(output)), "v"), ".", 2)[0])
+	major, err := parseToolMajorVersion(string(output))
 	var args []string
 	switch {
 	case err == nil && major == 1:
@@ -131,6 +131,19 @@ type sessionMetadata struct {
 	Location  struct {
 		Directory string `json:"directory"`
 	} `json:"location"`
+}
+
+// parseToolMajorVersion extracts the OpenCode major version from `tool
+// --version` output. OpenCode 1.x prints a bare number (`1.19.4`) while 2.x
+// prints `opencode v2.2.5`; accept a leading program name and `v` prefix.
+func parseToolMajorVersion(output string) (int, error) {
+	for _, token := range strings.Fields(strings.TrimSpace(output)) {
+		digits := strings.TrimPrefix(token, "v")
+		if n, err := strconv.Atoi(strings.SplitN(digits, ".", 2)[0]); err == nil {
+			return n, nil
+		}
+	}
+	return 0, errors.New("unrecognized tool version output")
 }
 
 func readSessionMetadata(dec *json.Decoder) (sessionMetadata, error) {

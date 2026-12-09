@@ -2391,6 +2391,125 @@ func TestPostCommentsRejectsInvalid(t *testing.T) {
 	}
 }
 
+func TestPostPendingCommentsBackfillsAndSkipsPosted(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// Two succeeded reviews with a verdict; one unposted (backfill target) and
+	// one already posted (must be skipped, no duplicates).
+	newRefreshReview(t, st, "rvw_pend", "succeeded", "")
+	newRefreshReview(t, st, "rvw_done", "succeeded", "")
+
+	gh := (&fakeGHPost{}).ghScript(t)
+	log := filepath.Join(t.TempDir(), "gh.log")
+	t.Setenv("FGH_LOG", log)
+
+	svc := New(st, &fakeLark{enabled: true}, Config{Enabled: true, GHCli: gh, PostInlineComments: true})
+	if err := svc.IngestResult("rvw_pend", "nit_comments", "pending one", []Finding{
+		{Severity: "P2", Path: "a.go", Line: 3, Title: "nit", Message: "reorder imports"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.IngestResult("rvw_done", "nit_comments", "done one", []Finding{
+		{Severity: "P2", Path: "b.go", Line: 7, Title: "nit", Message: "drop unused var"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Mark rvw_done as already posted so the sweep must skip it.
+	done, err := svc.Get("rvw_done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCommentsPosted(done.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	posted, err := svc.PostPendingComments(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posted != 1 {
+		t.Fatalf("expected 1 backfilled review, got %d", posted)
+	}
+
+	got, err := svc.Get("rvw_pend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CommentsPostedAt.IsZero() {
+		t.Fatal("rvw_pend not marked posted after backfill")
+	}
+	// The already-posted review must not be touched again.
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "b.go") {
+		t.Fatalf("sweep re-posted an already-posted review: %s", data)
+	}
+
+	// A second sweep is a no-op: nothing left to post.
+	if posted, err := svc.PostPendingComments(context.Background()); err != nil || posted != 0 {
+		t.Fatalf("expected empty second sweep, got posted=%d err=%v", posted, err)
+	}
+}
+
+func TestPostPendingCommentsStopsOnRateLimit(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// Two unposted succeeded reviews. The gh stub fails (exit 1) with a GitHub
+	// rate-limit message for every request, so the sweep must stop after the
+	// first review rather than burn the remaining quota on the second.
+	newRefreshReview(t, st, "rvw_rl1", "succeeded", "")
+	newRefreshReview(t, st, "rvw_rl2", "succeeded", "")
+
+	gh := filepath.Join(t.TempDir(), "gh")
+	content := `#!/bin/sh
+cat >/dev/null
+echo '{"message":"API rate limit exceeded for 1.2.3.4"}' >&2
+exit 1
+`
+	if err := os.WriteFile(gh, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "gh.log")
+	t.Setenv("FGH_LOG", log)
+
+	svc := New(st, &fakeLark{enabled: true}, Config{Enabled: true, GHCli: gh, PostInlineComments: true})
+	for _, id := range []string{"rvw_rl1", "rvw_rl2"} {
+		if err := svc.IngestResult(id, "nit_comments", "sweep target", []Finding{
+			{Severity: "P2", Path: "a.go", Line: 1, Title: "nit", Message: "x"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if posted, err := svc.PostPendingComments(context.Background()); err == nil || posted != 0 {
+		t.Fatalf("expected rate-limit error to stop the sweep, got posted=%d err=%v", posted, err)
+	}
+	// Neither review may have been marked posted while rate-limited.
+	for _, id := range []string{"rvw_rl1", "rvw_rl2"} {
+		req, err := svc.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !req.CommentsPostedAt.IsZero() {
+			t.Fatalf("%s marked posted despite rate limit", id)
+		}
+	}
+	// Once the rate limit clears (stub succeeds), the sweep posts both.
+	good := (&fakeGHPost{}).ghScript(t)
+	svc.cfg.GHCli = good
+	if posted, err := svc.PostPendingComments(context.Background()); err != nil || posted != 2 {
+		t.Fatalf("expected both reviews posted after rate limit clears, got posted=%d err=%v", posted, err)
+	}
+}
+
 // fakeGHPostResolve writes a combined "gh" stub handling inline comment POSTs,
 // the verdict review POST and the two GraphQL calls of ResolveInlineComment.
 // The inline comment and review POSTs read stdin and answer with the given id.

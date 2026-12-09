@@ -1951,6 +1951,58 @@ func (s *Service) PostComments(id string) (int, error) {
 	return posted, nil
 }
 
+// PostPendingComments retries publishing findings (and the verdict review) for
+// every succeeded review that produced a structured verdict but whose comments
+// were never posted. This is the automatic counterpart of the manual /sat post
+// command: it backfills the gap left when the one-shot posting attempt at
+// completion time failed (typically a transient GitHub API rate limit). Each
+// attempt is idempotent (PostComments skips reviews whose CommentsPostedAt is
+// already set), and the sweep stops at the first rate-limit error so it does
+// not burn the remaining quota while GitHub is still throttling; the next
+// periodic sweep retries once the window resets.
+func (s *Service) PostPendingComments(ctx context.Context) (int, error) {
+	if !s.cfg.Enabled || !s.cfg.PostInlineComments {
+		return 0, nil
+	}
+	posted := 0
+	for _, req := range s.store.ListReviews("succeeded", false) {
+		if err := ctx.Err(); err != nil {
+			return posted, err
+		}
+		if req.Verdict == "" || !req.CommentsPostedAt.IsZero() {
+			continue
+		}
+		n, err := s.PostComments(req.ID)
+		if err != nil {
+			logf("post pending comments for %s: %v", req.ID, err)
+			if isRateLimitError(err) {
+				logf("post pending comments for %s: GitHub rate limit active; sweep paused until reset", req.ID)
+				return posted, err
+			}
+			continue
+		}
+		if n > 0 {
+			logf("posted %d inline comment(s) for %s (pending sweep)", n, req.ID)
+			posted += n
+		}
+	}
+	return posted, nil
+}
+
+// isRateLimitError reports whether err is (or wraps) a GitHub API rate-limit
+// rejection, which is transient and should pause a posting sweep rather than
+// exhaust the remaining quota.
+func isRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "API rate limit exceeded") ||
+		strings.Contains(msg, "x-ratelimit") ||
+		strings.Contains(msg, "HTTP 429") ||
+		strings.Contains(msg, "HTTP 403")
+}
+
 // FormatFindings renders structured review findings as a bulleted list, one
 // bullet per finding with its severity tag and file:line location, so the
 // machine-readable result is readable in chat and the web UI alike.

@@ -31,6 +31,7 @@ type scheduler struct {
 	onlineWindow      time.Duration
 	reconcileEvery    time.Duration
 	cleanupEvery      time.Duration
+	postRetryEvery    time.Duration
 	onWorkerHeartbeat func()
 
 	jobs      chan jobRef
@@ -55,6 +56,7 @@ func newScheduler(svc *review.Service, st *store.Store) *scheduler {
 		onlineWindow:   90 * time.Second,
 		reconcileEvery: 30 * time.Second,
 		cleanupEvery:   24 * time.Hour,
+		postRetryEvery: 10 * time.Minute,
 		jobs:           make(chan jobRef, 256),
 	}
 }
@@ -95,6 +97,29 @@ func (s *scheduler) Run(ctx context.Context) {
 			}
 		}()
 		defer func() { <-cleanupDone }()
+	}
+	// Posting retry sweep: reviews that finished with a verdict but whose
+	// comments could not be posted at completion time (e.g. a transient GitHub
+	// rate limit) are retried periodically. PostComments is idempotent, so a
+	// review already marked posted is skipped.
+	if s.postRetryEvery > 0 && s.svc.Enabled() {
+		postDone := make(chan struct{})
+		go func() {
+			defer close(postDone)
+			ticker := time.NewTicker(s.postRetryEvery)
+			defer ticker.Stop()
+			for {
+				if _, err := s.svc.PostPendingComments(ctx); err != nil {
+					log.Printf("scheduler: post pending comments sweep: %v", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		defer func() { <-postDone }()
 	}
 	// Initial sweep: recover orphans and dispatch everything pending.
 	s.reconcile()

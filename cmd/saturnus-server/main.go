@@ -139,6 +139,7 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	sched := newScheduler(s.reviews, st)
 	sched.onlineWindow = s.workerOnlineWindow
 	sched.cleanupEvery = envDuration("SATURNUS_REVIEW_SESSION_CLEANUP_INTERVAL", 24*time.Hour)
+	sched.postRetryEvery = envDuration("SATURNUS_REVIEW_POST_RETRY_INTERVAL", 10*time.Minute)
 	sched.onWorkerHeartbeat = s.workerAlerts.Notify
 	s.reviews.SetJobSink(sched.Notify)
 	s.reviews.SetRepoProvider(sched)

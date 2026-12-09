@@ -259,6 +259,7 @@ Environment variables:
 | `SATURNUS_REVIEW_RESULT_TOKEN` | - | optional bearer token the result endpoint requires; echoed into the tool prompt so the POST can authenticate |
 | `SATURNUS_REVIEW_POST_INLINE_COMMENTS` | 0 | post the review findings as GitHub inline comments + a formal PR review (event mapped from the verdict) once the review succeeds; requires `gh` |
 | `SATURNUS_REVIEW_POST_INLINE_MIN_SEVERITY` | P2 | lowest finding severity posted as an inline comment: `P2` = all, `P1` = only P0/P1 |
+| `SATURNUS_REVIEW_POST_RETRY_INTERVAL` | 10m | how often the server re-scans succeeded reviews whose comments were never posted (e.g. a transient GitHub rate limit at completion time) and backfills them; `0` disables the sweep |
 | `SATURNUS_REVIEW_NOTIFY_REQUESTER` | 0 | DM the requester a short result once the review succeeds: verdict, finding counts (P0/P1/P2), and how many inline comments were posted to the PR |
 
 ### Remote review workers
@@ -538,6 +539,15 @@ best-effort) and its status becomes `resolved`.
 Posting is best-effort: failures are logged and the local review still
 succeeds. Since a re-run only happens after the PR head moves, comments are not
 duplicated by retries.
+
+When a posting attempt fails (commonly a transient GitHub API rate limit), the
+server does not mark the review as posted. A periodic sweep — every
+`SATURNUS_REVIEW_POST_RETRY_INTERVAL` (default 10m, `0` disables) — rescans
+succeeded reviews that produced a verdict but whose comments were never posted
+and retries them through the same idempotent path. The sweep stops at the first
+rate-limit error and resumes on the next tick after the quota window resets, so
+the remaining quota is not burned while GitHub is still throttling. This is the
+same recovery as `/sat post`, applied automatically.
 
 The publish timestamp is stored (`comments_posted_at`, shown in `/sat review
 <id>`, `/sat describe review`, and the web UI). Findings that were never posted

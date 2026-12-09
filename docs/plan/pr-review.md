@@ -473,6 +473,7 @@ requester is DM'd the task link so they can open it directly. Requires
 | SATURNUS_REVIEW_RESULT_TOKEN | - | bearer token required by the result endpoint, echoed into the prompt |
 | SATURNUS_REVIEW_POST_INLINE_COMMENTS | 0 | post findings as GitHub inline comments + a formal verdict review when a review succeeds; requires `gh` |
 | SATURNUS_REVIEW_POST_INLINE_MIN_SEVERITY | P2 | lowest severity posted inline: `P2` = all, `P1` = only P0/P1 |
+| SATURNUS_REVIEW_POST_RETRY_INTERVAL | 10m | periodic rescan that backfills succeeded reviews whose comments were never posted (e.g. transient GitHub rate limit); `0` disables |
 | SATURNUS_REVIEW_NOTIFY_REQUESTER | 0 | DM the requester a short result summary (verdict, finding counts, comments posted) when a review succeeds |
 
 ## API Additions

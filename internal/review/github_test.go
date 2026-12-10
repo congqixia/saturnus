@@ -67,8 +67,10 @@ func TestListOpenPRsNoReposOrNoGHCli(t *testing.T) {
 }
 
 // fakeGHPost writes an executable "gh" stub for the `api ... --method POST
-// --input -` calls. It appends "method endpoint payload" to $FGH_LOG per call
-// and can be told to fail (exit 1) for requests whose body contains $FGH_FAIL.
+// --input -` calls. It appends "method endpoint payload" to $FGH_LOG per call,
+// answers the reviews list GET (used by the verdict-review idempotency check)
+// with `[]`, and can be told to fail (exit 1) for requests whose body contains
+// $FGH_FAIL.
 type fakeGHPost struct {
 	failBody string
 }
@@ -78,11 +80,18 @@ func (f *fakeGHPost) ghScript(t *testing.T) string {
 	script := filepath.Join(t.TempDir(), "gh")
 	content := `#!/bin/sh
 endpoint=""
+method="POST"
 for arg in "$@"; do
   case "$arg" in
     repos/*) endpoint="$arg" ;;
+    --paginate|--jq) method="GET" ;;
   esac
 done
+if [ "$method" = "GET" ]; then
+  printf 'GET %s []\n' "$endpoint" >>"$FGH_LOG"
+  printf '%s\n' '[]'
+  exit 0
+fi
 input="$(cat)"
 printf 'POST %s %s\n' "$endpoint" "$input" >>"$FGH_LOG"
 if [ -n "$FGH_FAIL" ] && printf '%s' "$input" | grep -q "$FGH_FAIL"; then
@@ -91,6 +100,73 @@ if [ -n "$FGH_FAIL" ] && printf '%s' "$input" | grep -q "$FGH_FAIL"; then
 fi
 printf '%s\n' '{"id": 1}'
 `
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// fakeGHPostNotInDiff writes an executable "gh" stub like fakeGHPost, but any
+// request whose body contains $FGH_FAIL422 is rejected with the GitHub 422
+// "Validation Failed" error GitHub returns when an inline comment's line is not
+// part of the PR diff. The reviews-list GET still answers `[]`.
+func fakeGHPostNotInDiff(t *testing.T) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "gh")
+	content := `#!/bin/sh
+endpoint=""
+method="POST"
+for arg in "$@"; do
+  case "$arg" in
+    repos/*) endpoint="$arg" ;;
+    --paginate|--jq) method="GET" ;;
+  esac
+done
+if [ "$method" = "GET" ]; then
+  [ -n "$FGH_LOG" ] && printf 'GET %s []\n' "$endpoint" >>"$FGH_LOG"
+  printf '%s\n' '[]'
+  exit 0
+fi
+input="$(cat)"
+[ -n "$FGH_LOG" ] && printf 'POST %s %s\n' "$endpoint" "$input" >>"$FGH_LOG"
+if [ -n "$FGH_FAIL422" ] && printf '%s' "$input" | grep -q "$FGH_FAIL422"; then
+  echo '{"message":"Validation Failed","errors":[{"resource":"PullRequestReviewComment","field":"line","code":"invalid"}],"documentation_url":"https://docs.github.com/rest/pulls/comments#create-a-review-comment-for-a-pull-request"}' >&2
+  exit 1
+fi
+printf '%s\n' '{"id": 1}'
+`
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// fakeGHReviewReturned writes an executable "gh" stub whose reviews-list GET
+// returns one already-submitted review whose body carries the given marker —
+// simulating a verdict review Saturnus posted earlier (used by the idempotency
+// tests). POST calls succeed like fakeGHPost.
+func fakeGHReviewReturned(t *testing.T, marker string) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "gh")
+	content := `#!/bin/sh
+endpoint=""
+method="POST"
+for arg in "$@"; do
+  case "$arg" in
+    repos/*) endpoint="$arg" ;;
+    --paginate|--jq) method="GET" ;;
+  esac
+done
+if [ "$method" = "GET" ]; then
+  [ -n "$FGH_LOG" ] && printf 'GET %s [review]\n' "$endpoint" >>"$FGH_LOG"
+  printf '%s\n' '[{"id":99,"user":"saturnus","state":"COMMENTED","body":"previous attempt MARKER","submitted_at":"2026-12-10T00:00:00Z"}]'
+  exit 0
+fi
+input="$(cat)"
+[ -n "$FGH_LOG" ] && printf 'POST %s %s\n' "$endpoint" "$input" >>"$FGH_LOG"
+printf '%s\n' '{"id": 1}'
+`
+	content = strings.Replace(content, "MARKER", marker, 1)
 	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}

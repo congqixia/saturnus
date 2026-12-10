@@ -1800,6 +1800,22 @@ func verdictEvent(v string) string {
 	}
 }
 
+// verdictReviewPosted reports whether the PR already carries a submitted formal
+// review whose body is marked as this review's verdict (the marker written into
+// the body by PostPRInlineComments, e.g. "_(saturnus review rvw_…, verdict:
+// LGTM)_"). GitHub reviews are immutable once submitted, so re-submitting the
+// same verdict review on a retry — the periodic sweep or a manual re-trigger —
+// would just add a duplicate. The verdict label is part of the marker, so a
+// re-run that produces a different verdict still posts its updated review.
+func (s *Service) verdictReviewPosted(ctx context.Context, req store.ReviewRequest, marker string) bool {
+	for _, r := range ResolvePRReviews(ctx, s.cfg.GHCli, req.Repo, req.PRNumber) {
+		if strings.Contains(r.Body, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // PostPRInlineComments publishes the review's structured findings on the
 // GitHub PR and records each inline comment's id on the finding:
 //   - new findings (no recorded comment id) with a concrete path+line and
@@ -1847,6 +1863,16 @@ func (s *Service) PostPRInlineComments(req store.ReviewRequest) (int, error) {
 				Path: f.Path, Line: f.Line, Body: body,
 			})
 			if err != nil {
+				// A finding whose line is not part of the PR diff is rejected by
+				// GitHub with a permanent 422: no retry can succeed. Skip it
+				// without failing the review, so a review containing such a
+				// finding can still be marked posted and the posting sweep
+				// converges. Transient errors (e.g. rate limits) still fail the
+				// attempt so the sweep pauses and retries later.
+				if isPermanentInlineFailure(err) {
+					logf("post inline comments for %s: skipping finding %s (%s:%d): %v", req.ID, f.ID, f.Path, f.Line, err)
+					continue
+				}
 				errs = append(errs, err.Error())
 				continue
 			}
@@ -1875,8 +1901,14 @@ func (s *Service) PostPRInlineComments(req store.ReviewRequest) (int, error) {
 		body = "Automated review by Saturnus."
 	}
 	body += fmt.Sprintf("\n\n_(saturnus review %s, verdict: %s)_", req.ID, verdictLabel(req.Verdict))
-	if err := PostPRReview(ctx, s.cfg.GHCli, req.Repo, req.PRNumber, verdictEvent(req.Verdict), body); err != nil {
-		errs = append(errs, err.Error())
+	// Idempotency guard: the verdict review is immutable once submitted, so a
+	// retry (sweep or manual /sat post) must not submit it again. The marker
+	// includes the verdict label, so a re-run that changes the verdict still
+	// posts its updated review.
+	if !s.verdictReviewPosted(ctx, req, fmt.Sprintf("_(saturnus review %s, verdict: %s)", req.ID, verdictLabel(req.Verdict))) {
+		if err := PostPRReview(ctx, s.cfg.GHCli, req.Repo, req.PRNumber, verdictEvent(req.Verdict), body); err != nil {
+			errs = append(errs, err.Error())
+		}
 	}
 	if len(errs) > 0 {
 		return posted, fmt.Errorf("post inline comments: %s", strings.Join(errs, "; "))
@@ -2001,6 +2033,21 @@ func isRateLimitError(err error) bool {
 		strings.Contains(msg, "x-ratelimit") ||
 		strings.Contains(msg, "HTTP 429") ||
 		strings.Contains(msg, "HTTP 403")
+}
+
+// isPermanentInlineFailure reports whether err is (or wraps) a GitHub rejection
+// that no retry can fix: the finding's path:line is not part of the PR diff, so
+// GitHub refuses the inline comment with a permanent 422. Such findings are
+// skipped by PostPRInlineComments without failing the review — otherwise a
+// review containing one could never be marked posted, and the sweep would
+// re-attempt it forever.
+func isPermanentInlineFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Line must be part of the diff") ||
+		(strings.Contains(msg, "Validation Failed") && strings.Contains(msg, "PullRequestReviewComment"))
 }
 
 // FormatFindings renders structured review findings as a bulleted list, one

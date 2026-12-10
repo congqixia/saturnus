@@ -2246,8 +2246,8 @@ func TestPostPRInlineComments(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 gh calls (2 comments + 1 review), got %d: %#v", len(lines), lines)
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 gh calls (2 comments + 1 reviews GET + 1 review), got %d: %#v", len(lines), lines)
 	}
 	var comments int
 	var reviewLine string
@@ -2519,6 +2519,7 @@ func fakeGHPostResolve(t *testing.T, commentID string) string {
 	lookup := `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T_1","isResolved":false,"comments":{"nodes":[{"databaseId":` + commentID + `}]}}]}}}}}`
 	content := `#!/bin/sh
 case "$*" in
+  *--paginate*) printf '%s\n' '[]' ;;
   *pulls/*/comments*) cat >/dev/null; printf '%s\n' '{"id":` + commentID + `}' ;;
   *pulls/*/reviews*) cat >/dev/null; printf '%s\n' '{"id":99}' ;;
   *reviewThreads*) printf '%s\n' '` + lookup + `' ;;
@@ -2592,6 +2593,154 @@ func TestPostPRInlineCommentsRecordsIDsAndResolvesAddressed(t *testing.T) {
 	}
 	if newF == nil || newF.GithubCommentID == "" {
 		t.Fatalf("new finding should have its comment id recorded: %#v", newF)
+	}
+}
+
+func TestPostCommentsSkipsLineNotInDiffFinding(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	newReviewingReview(t, st, "rvw_notdiff")
+
+	// The gh stub answers the reviews-list GET with `[]` and rejects the inline
+	// comment whose body mentions notindiff.go with GitHub's 422 "line not part
+	// of the diff" error.
+	gh := fakeGHPostNotInDiff(t)
+	t.Setenv("FGH_FAIL422", "notindiff.go")
+	svc := New(st, &fakeLark{enabled: true}, Config{Enabled: true, GHCli: gh, PostInlineComments: true})
+	if err := svc.IngestResult("rvw_notdiff", "request_change", "mostly fine", []Finding{
+		{Severity: "P1", Path: "a.go", Line: 3, Title: "nit", Message: "reorder imports"},
+		{Severity: "P1", Path: "notindiff.go", Line: 2, Title: "unrelated", Message: "line not in the PR diff"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := svc.Get("rvw_notdiff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Status = "succeeded"
+	req.HeadCommit = "abc1234"
+	if _, err := st.UpdateReview(req); err != nil {
+		t.Fatal(err)
+	}
+
+	// The whole attempt must succeed: the in-diff finding is posted, the
+	// line-not-in-diff finding is skipped without failing the review, and the
+	// verdict review is still submitted.
+	posted, err := svc.PostComments("rvw_notdiff")
+	if err != nil {
+		t.Fatalf("permanent finding must not fail the publish: %v", err)
+	}
+	if posted != 1 {
+		t.Fatalf("expected 1 posted inline comment, got %d", posted)
+	}
+	got, err := svc.Get("rvw_notdiff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CommentsPostedAt.IsZero() {
+		t.Fatal("review should be marked posted even with a permanent-failure finding")
+	}
+	// The in-diff finding recorded its comment id; the permanent one did not
+	// and stays open so it is not re-attempted by the sweep.
+	findings := svc.ListFindings("rvw_notdiff")
+	byPath := map[string]store.ReviewFinding{}
+	for _, f := range findings {
+		byPath[f.Path] = f
+	}
+	if byPath["a.go"].GithubCommentID == "" {
+		t.Fatalf("in-diff finding should have a comment id: %#v", byPath["a.go"])
+	}
+	if byPath["notindiff.go"].GithubCommentID != "" || byPath["notindiff.go"].Status != "open" {
+		t.Fatalf("permanent finding should stay open without a comment id: %#v", byPath["notindiff.go"])
+	}
+}
+
+func TestVerdictReviewNotSubmittedTwice(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	newReviewingReview(t, st, "rvw_dup")
+
+	// The PR already carries a Saturnus verdict review (the marker written into
+	// the body by a previous posting attempt), so the idempotency check must
+	// skip the POST /reviews call entirely.
+	gh := fakeGHReviewReturned(t, "_(saturnus review rvw_dup, verdict: LGTM)")
+	log := filepath.Join(t.TempDir(), "gh.log")
+	t.Setenv("FGH_LOG", log)
+	svc := New(st, &fakeLark{enabled: true}, Config{Enabled: true, GHCli: gh, PostInlineComments: true})
+	if err := svc.IngestResult("rvw_dup", "lgtm", "all good", []Finding{
+		{Severity: "P2", Path: "a.go", Line: 5, Title: "nit", Message: "drop unused var"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := svc.Get("rvw_dup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Status = "succeeded"
+	req.HeadCommit = "abc1234"
+	if _, err := st.UpdateReview(req); err != nil {
+		t.Fatal(err)
+	}
+
+	if posted, err := svc.PostPRInlineComments(req); err != nil || posted != 1 {
+		t.Fatalf("expected 1 inline comment, got posted=%d err=%v", posted, err)
+	}
+
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		parts := strings.SplitN(line, " ", 3)
+		if parts[0] == "POST" && strings.HasSuffix(parts[1], "/reviews") {
+			t.Fatalf("verdict review submitted despite one already existing: %q", line)
+		}
+	}
+}
+
+func TestPostPendingCommentsConvergesForPartialPost(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	newRefreshReview(t, st, "rvw_partial", "succeeded", "")
+
+	// One finding is permanent-failure (line not in the diff). The sweep must
+	// still converge: it skips the permanent finding, posts nothing new, and
+	// marks the review posted so later sweeps are no-ops.
+	gh := fakeGHPostNotInDiff(t)
+	t.Setenv("FGH_FAIL422", "notindiff.go")
+	svc := New(st, &fakeLark{enabled: true}, Config{Enabled: true, GHCli: gh, PostInlineComments: true})
+	if err := svc.IngestResult("rvw_partial", "request_change", "mostly fine", []Finding{
+		{Severity: "P1", Path: "notindiff.go", Line: 2, Title: "unrelated", Message: "line not in the PR diff"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First sweep: nothing can be posted (the only finding is permanent), but
+	// the review is marked posted so the sweep converges instead of retrying
+	// the same failing review forever.
+	if posted, err := svc.PostPendingComments(context.Background()); err != nil || posted != 0 {
+		t.Fatalf("expected convergence with 0 posted, got posted=%d err=%v", posted, err)
+	}
+	req, err := svc.Get("rvw_partial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.CommentsPostedAt.IsZero() {
+		t.Fatal("sweep must mark the review posted despite the permanent finding")
+	}
+
+	// Second sweep: nothing left to do.
+	if posted, err := svc.PostPendingComments(context.Background()); err != nil || posted != 0 {
+		t.Fatalf("expected empty second sweep, got posted=%d err=%v", posted, err)
 	}
 }
 

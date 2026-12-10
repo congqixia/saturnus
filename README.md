@@ -524,12 +524,20 @@ existing `gh` uses):
 - Each finding with a concrete `path` + `line` and severity at or above
   `SATURNUS_REVIEW_POST_INLINE_MIN_SEVERITY` is posted as an inline comment on
   the PR head (`POST /repos/{owner}/{repo}/pulls/{n}/comments`). A finding
-  whose line is not part of the PR diff is skipped with a logged error instead
-  of failing the review. The returned GitHub comment id is stored on the
-  finding (`github_comment_id`) so a later round can resolve it.
+  whose line is not part of the PR diff is rejected by GitHub with a permanent
+  422 and is skipped with a logged error instead of failing the review — such a
+  finding can never be posted, so it is not retried. The returned GitHub
+  comment id is stored on the finding (`github_comment_id`) so a later round can
+  resolve it.
 - A formal PR review is submitted whose event maps from the verdict —
   `lgtm` → `APPROVE`, `request_change` → `REQUEST_CHANGES`,
-  `nit_comments` → `COMMENT` — with the summary as the review body.
+  `nit_comments` → `COMMENT` — with the summary as the review body. The verdict
+  review is submitted at most once: before posting, the server checks whether
+  the PR already carries a review marked `_(saturnus review {id}, verdict: …)_`
+  and skips the submission if so, so sweep retries and repeated `/sat post`
+  triggers never add duplicate verdict reviews (GitHub reviews are immutable
+  once submitted). A re-run that produces a different verdict still posts its
+  updated review, since the marker includes the verdict label.
 
 On retry rounds, findings that already have a recorded comment are not
 re-posted (no duplicates); instead, a finding the tool marked `addressed` has
@@ -547,7 +555,11 @@ succeeded reviews that produced a verdict but whose comments were never posted
 and retries them through the same idempotent path. The sweep stops at the first
 rate-limit error and resumes on the next tick after the quota window resets, so
 the remaining quota is not burned while GitHub is still throttling. This is the
-same recovery as `/sat post`, applied automatically.
+same recovery as `/sat post`, applied automatically. Because permanently-failed
+findings (line not in the diff) are skipped rather than failing the attempt,
+and the verdict review is submitted at most once, the sweep converges: once the
+postable comments are out and the verdict review exists, the review is marked
+posted and later sweeps are no-ops.
 
 The publish timestamp is stored (`comments_posted_at`, shown in `/sat review
 <id>`, `/sat describe review`, and the web UI). Findings that were never posted

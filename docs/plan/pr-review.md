@@ -310,11 +310,17 @@ check out anything.
 - `SATURNUS_REVIEW_COMMAND_TEMPLATE` — `text/template` over a struct with
   `Repo`, `PRNumber`, `PRURL`, `Title`, `BaseBranch`, `Worktree`, `Guide`,
   `ResultAPIURL`, `ResultToken`.
-  Default:
+  Default (see `internal/review/executor.go` for the current text — it also
+  passes `--format json` and `--title`):
   `run --auto "Review GitHub PR {{.Repo}}#{{.PRNumber}} ({{.PRURL}}). The repository
   is already checked out at {{.Worktree}}. Fetch and check out the PR head
   yourself, then review the changes. Focus on correctness, security and style;
-  be concise with file:line references.{{if .Guide}} Review guidelines:
+  be concise with file:line references. Review with an adversarial mindset:
+  <built-in checklist — silent behavior change, reachability, edge cases,
+  resource bounds, concurrency, performance regression, persistence/format,
+  version compatibility, error/retry loops, public-surface freeze, observability
+  parity, test/CI gaps, documentation drift; back findings with evidence and
+  concrete fixes; question scope and description claims>.{{if .Guide}} Review guidelines:
   {{.Guide | shellquote}}{{end}} Finish with a structured review. The very last
   block must be exactly:
   REVIEW SUMMARY:

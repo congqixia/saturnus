@@ -70,10 +70,29 @@ func TestRenderCommand(t *testing.T) {
 	if got[len(got)-1] == "" {
 		t.Fatal("expected non-empty prompt")
 	}
-	for _, want := range []string{"REVIEW SUMMARY:", "PR summary:", "Issues:", "Review suggestions:"} {
+	for _, want := range []string{"REVIEW SUMMARY:", "PR summary:", "Issues:", "Review suggestions:", "adversarial mindset", "Silent behavior change", "Resource bounds"} {
 		if !strings.Contains(got[len(got)-1], want) {
 			t.Fatalf("prompt missing %q: %q", want, got[len(got)-1])
 		}
+	}
+}
+
+func TestRenderCommandChecklistOnlyInFreshPrompt(t *testing.T) {
+	fresh := ToolArgs{Repo: "a/b", PRNumber: 1, PRURL: "https://github.com/a/b/pull/1", ReviewID: "rvw_c"}
+	args, err := RenderCommand(DefaultCommandTemplate, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(args[len(args)-1], "adversarial mindset") {
+		t.Fatalf("fresh prompt missing adversarial checklist: %q", args[len(args)-1])
+	}
+	continued := ToolArgs{Repo: "a/b", PRNumber: 1, PRURL: "https://github.com/a/b/pull/1", ReviewID: "rvw_c", SessionID: "ses_1", RetryNote: "Continue the previous review conversation."}
+	args, err = RenderCommand(DefaultCommandTemplate, continued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(args[len(args)-1], "adversarial mindset") {
+		t.Fatalf("continuation prompt must not repeat the fresh-review checklist: %q", args[len(args)-1])
 	}
 }
 

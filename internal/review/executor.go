@@ -53,7 +53,24 @@ type ToolArgs struct {
 
 const maxResultBytes = 512 * 1024
 
-var DefaultCommandTemplate = `run --auto --format json {{if .SessionID}}--session {{.SessionID}} {{end}}--title "saturnus-review-{{.ReviewID}}" "{{.IsolationPrompt | shellquote}}{{if .RetryNote}}{{.RetryNote | shellquote}}{{else}}Review GitHub PR {{.Repo}}#{{.PRNumber}} ({{.PRURL}}). The repository is already checked out at {{.Worktree}}. {{if .IsolationPrompt}}Prepare the PR head in the isolated worktree as instructed above, then review the changes.{{else}}Fetch and check out the PR head yourself, then review the changes.{{end}} Focus on correctness, security and style; be concise with file:line references.{{if .Guide}} Review guidelines: {{.Guide | shellquote}}{{end}}{{end}} Finish with a structured review. The very last block must be exactly:
+var DefaultCommandTemplate = `run --auto --format json {{if .SessionID}}--session {{.SessionID}} {{end}}--title "saturnus-review-{{.ReviewID}}" "{{.IsolationPrompt | shellquote}}{{if .RetryNote}}{{.RetryNote | shellquote}}{{else}}Review GitHub PR {{.Repo}}#{{.PRNumber}} ({{.PRURL}}). The repository is already checked out at {{.Worktree}}. {{if .IsolationPrompt}}Prepare the PR head in the isolated worktree as instructed above, then review the changes.{{else}}Fetch and check out the PR head yourself, then review the changes.{{end}} Focus on correctness, security and style; be concise with file:line references.
+
+Review with an adversarial mindset: actively hunt for the problems the author did not intend instead of confirming the code matches the description. Check at least:
+- Silent behavior change: does this alter defaults, config-off paths, or the behavior of existing users (not just the new feature), including after upgrade or rollback?
+- Reachability: is the new code actually wired end to end (fields set and read, flags that gate something, branches reachable in production)? Are rules duplicated across components instead of shared in one place?
+- Edge cases and adversarial inputs: empty input, duplicate keys, NaN/Inf, mixed operations in one batch or txn, null/default_value interaction, extreme nq x topK, offsets and limits.
+- Resource bounds: buffers and caches sized off input with no cap or lifetime; per-row or per-target work that multiplies; OOM on a large first build; memory undercounted against the real load plan.
+- Concurrency: shared mutable state and data races under concurrent requests; global locks serializing hot paths; pins that keep memory resident.
+- Performance regression: is a hot path slower for everyone (extra sorts, copies, reads, per-row allocations, synchronous loads) compared with the old path, not just the new feature's own numbers?
+- Persistence and format: new on-disk fields or codecs survive snapshot/import/restore; physical types and field ids consistent with existing files; schema or version actually persisted; easy to change now, not after release.
+- Version compatibility: proto field numbers, config keys and formats that mixed-version nodes or a rollback would silently misread or lose.
+- Errors and retries: error codes classified as input vs system; failure modes that retry forever, drop a task, or poison a channel/subscription until restart.
+- Public surface: SDK/REST params, config keys, proto fields, error codes and index params are frozen once released; settle shape and semantics before they ship.
+- Observability parity: the new path records the same metrics, rate limits and backpressure as sibling paths; do logs distinguish failure from success?
+- Test and CI gaps: existing tests this change breaks, negative cases removed, expectations not exercised by CI, mocks not regenerated, and a missing unit test for the exact edge case you found.
+- Documentation drift: description, comments and design docs that now contradict the code.
+
+For every finding prefer concrete evidence: run the code, write the minimal repro, or measure where feasible, and say explicitly when a claim is only from reading the code. Propose a concrete fix (or two alternatives with tradeoffs) and, when relevant, a test that would catch it. Question scope: is the knob, format or feature needed at all, and are the description's claims actually backed by results? Mark severity honestly and do not re-report addressed findings.{{if .Guide}} Review guidelines: {{.Guide | shellquote}}{{end}}{{end}} Finish with a structured review. The very last block must be exactly:
 
 REVIEW SUMMARY:
 PR summary: <what the PR does in 2-3 sentences>

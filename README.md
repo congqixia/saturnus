@@ -789,13 +789,25 @@ created per PR: re-running an already-reviewed PR reuses the existing
 The default command template is:
 
 ```text
-run --auto --format json "{{.IsolationPrompt | shellquote}}Review GitHub PR {{.Repo}}#{{.PRNumber}} ({{.PRURL}}). The shared repository checkout is {{.Worktree}}. {{if .IsolationPrompt}}Prepare the PR head in the isolated worktree as instructed above.{{else}}Fetch and check out the PR head yourself.{{end}} Review the changes. Focus on correctness, security and style; be concise with file:line references. Finish with a structured review. The very last block must be exactly:
+run --auto --format json "{{.IsolationPrompt | shellquote}}Review GitHub PR {{.Repo}}#{{.PRNumber}} ({{.PRURL}}). The shared repository checkout is {{.Worktree}}. {{if .IsolationPrompt}}Prepare the PR head in the isolated worktree as instructed above.{{else}}Fetch and check out the PR head yourself.{{end}} Review the changes. Focus on correctness, security and style; be concise with file:line references. Review with an adversarial mindset: <built-in checklist of review dimensions>. Finish with a structured review. The very last block must be exactly:
 
 REVIEW SUMMARY:
 PR summary: <what the PR does in 2-3 sentences>
 Issues: <each concrete problem with file:line references, one per line, or None>
 Review suggestions: <verdict and next steps: LGTM, or the specific changes required, or a design/refactor suggestion>"
 ```
+
+The fresh-review prompt embeds an adversarial checklist distilled from deep
+code-reading reviews: silent behavior change, reachability, edge cases,
+resource bounds, concurrency, performance regression, persistence/format,
+version compatibility, error/retry loops, public-surface freeze, observability
+parity, test/CI gaps and documentation drift. It also asks the tool to back
+findings with concrete evidence (run/reproduce/measure, or say it is only from
+reading the code), propose concrete fixes with tradeoffs, and question whether
+the scope/numbers in the description are justified. Continuation prompts (retry
+with a resumed session) keep the checklist out of the re-issued prompt because
+the earlier conversation already carries it. See `internal/review/executor.go`
+for the exact text.
 
 The default review template and local/remote `/sat act` commands include `--auto`
 for unattended OpenCode permission approval. Retries and context resets use the
@@ -855,7 +867,10 @@ Do NOT run compilation. This is a huge C++/Go repo; review the diff without buil
 
 If a repo has no explicit guide, a guide file named `.saturnus-review.md` (or
 `.saturnus/review.md`) inside the checkout root is picked up automatically.
-Explicit config wins over the in-repo file.
+Explicit config wins over the in-repo file. The saturnus checkout itself ships a
+`.saturnus-review.md` (subprocess lifecycle, session verification, concurrency,
+store migrations, config/env surface, gh usage, testing and docs parity), so
+reviews of this repo run against its own guide by default.
 
 Note: because the tool runs inside the mapped checkout, that path must be
 writable by the service user (e.g. listed under `ReadWritePaths` in the systemd

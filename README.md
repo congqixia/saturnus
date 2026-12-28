@@ -93,13 +93,19 @@ Configure the Lark event callback URL to:
 https://<public-domain>/lark/events
 ```
 
-`/sat` and `/sat help` show a short module directory. Use a module's help
-command to view its command syntax:
+`/sat` and `/sat help` show all modules in a single Feishu table. Module help
+and the review, PR and task summaries show five rows per page. The three
+summaries include up to 30 records and show the total when more are available.
+Times use the server's local time zone. Elapsed times are calculated when the
+card is sent.
+
+Use these commands to see each module's command syntax.
 
 - `/sat help review` — PR reviews, findings, notifications, and follow-up
 - `/sat help pr` — PR tracking and CI checks
 - `/sat help task` — feature tasks and related items
 - `/sat help session` — tool sessions and approvals
+- `/sat help report` — organization change reports and recipients
 - `/sat help admin` — groups and user lookup
 
 Supported text commands:
@@ -418,13 +424,14 @@ but do not send the new start event.
 Filter both hosts' logs by `review_id="rvw_..."`; use `run_id` to distinguish
 retries and `reaction_id` for reviewer actions. `/sat describe review <id>` and
 `/sat review <id>` show the worker and registered hostname; `/sat reviews` shows
-a Worker column. Describe's run and reaction histories list each execution's
+the worker in the 执行节点 column. Describe's run and reaction histories list each execution's
 worker. Local execution is labeled `server (local)`. A pending retry is labeled
 `unassigned (previous: <worker>)` rather than implying it is already running on
 the previous host.
 
-`/sat reviews` includes the latest available verdict in Status: `LGTM`, `NIT`
-(nit comments), or `RC` (request change), for example `succeeded / RC`. A retry
+`/sat reviews` shows the latest available verdict next to the PR link, with
+the review ID and title below. Verdicts are `LGTM`, `NIT` (nit comments), or
+`RC` (request change). `OUTDATED` marks a change to the PR head. A retry
 or reset without a new result still shows the previous round's verdict.
 `/sat describe review <id>` shows finding counts by severity and status.
 Use `/sat findings <id> [page]` for a separate native table with severity, status,

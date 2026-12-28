@@ -1314,10 +1314,9 @@ func boolOption(v bool) any {
 //   - each table uses percentage column widths summing to 100% so it fills the
 //     card (width_mode "fill") without horizontal overflow;
 //   - status/risk/autopass cells use colored "options" tags (optionTag);
-//   - timestamps use the native "date" column type (Unix ms) so Feishu renders
-//     them in the reader's local timezone;
-//   - at most 10 rows are shown (matches the table page_size of 10); the plain
-//     text field is kept as a fallback when card sending fails.
+//   - summary tables pair local timestamps with elapsed time, while simple
+//     date columns use the reader's time zone;
+//   - keep plain text as a fallback when card sending fails.
 
 func (s *server) sessionsReply() botReply {
 	sessions := s.store.ListSessions()
@@ -1484,13 +1483,13 @@ func (s *server) reviewsReply(mode string) botReply {
 			return botReply{text: "No active reviews."}
 		}
 	}
-	if len(reqs) > 10 {
-		reqs = reqs[:10]
-	}
+	total := len(reqs)
+	reqs = reqs[:min(total, summaryRowLimit)]
 	// Best-effort: fill missing requester names (persisted on success) and log
 	// failures. Never blocks the reply; unresolved names fall back to open_id.
 	s.resolveRequesterNames(reqs)
 
+	now := time.Now()
 	rows := make([]map[string]any, 0, len(reqs))
 	for i := range reqs {
 		// These are display copies; do not persist a previous run's verdict as
@@ -1498,32 +1497,30 @@ func (s *server) reviewsReply(mode string) botReply {
 		reqs[i].Verdict = s.reviews.LastVerdict(reqs[i])
 		req := reqs[i]
 		rows = append(rows, map[string]any{
-			"id":        req.ID,
+			"pr":        reviewSummary(req),
 			"status":    reviewStatusCell(req),
+			"requester": emptyOr(requesterDisplayName(req), "—"),
 			"worker":    review.WorkerLabel(req.Status, req.WorkerID),
-			"repo":      fmt.Sprintf("%s#%d", req.Repo, req.PRNumber),
-			"requester": requesterDisplayName(req),
-			"createdAt": lark.UnixMillis(req.CreatedAt),
+			"createdAt": summaryTime(req.CreatedAt, now, false),
+			"updatedAt": summaryTime(req.UpdatedAt, now, true),
 		})
 	}
-	title := "PR Reviews"
+	title := "PR 审阅"
 	if mode == "archived" {
-		title = "Archived PR Reviews"
+		title = "已归档审阅"
+	} else if mode == "all" {
+		title = "全部审阅"
 	}
 	return botReply{
 		text: s.reviews.FormatList(reqs),
-		table: &lark.TableCard{
-			Title: title,
-			Columns: []lark.TableColumn{
-				{Name: "id", Display: "ID", DataType: lark.ColumnText, Width: "17%"},
-				{Name: "status", Display: "Status", DataType: lark.ColumnOption, Width: "18%"},
-				{Name: "repo", Display: "Repo#PR", DataType: lark.ColumnText, Width: "18%"},
-				{Name: "worker", Display: "Worker", DataType: lark.ColumnText, Width: "18%"},
-				{Name: "requester", Display: "Requester", DataType: lark.ColumnText, Width: "16%"},
-				{Name: "createdAt", Display: "Created", DataType: lark.ColumnDate, DateFormat: "YYYY-MM-DD HH:mm", Width: "13%"},
-			},
-			Rows: rows,
-		},
+		table: summaryTable(summaryTitle(title, total, len(rows)), rows,
+			lark.TableColumn{Name: "pr", Display: "PR", DataType: lark.ColumnMD, Width: "32%"},
+			lark.TableColumn{Name: "status", Display: "状态", DataType: lark.ColumnOption, Width: "10%"},
+			lark.TableColumn{Name: "requester", Display: "请求人", DataType: lark.ColumnText, Width: "12%"},
+			lark.TableColumn{Name: "worker", Display: "执行节点", DataType: lark.ColumnText, Width: "14%"},
+			lark.TableColumn{Name: "createdAt", Display: "创建时间", DataType: lark.ColumnMD, Width: "16%"},
+			lark.TableColumn{Name: "updatedAt", Display: "上次更新", DataType: lark.ColumnMD, Width: "16%"},
+		),
 	}
 }
 
@@ -1545,9 +1542,9 @@ func (s *server) tasksReply(mode string) botReply {
 			return botReply{text: "No active tasks."}
 		}
 	}
-	if len(tasks) > 10 {
-		tasks = tasks[:10]
-	}
+	total := len(tasks)
+	tasks = tasks[:min(total, summaryRowLimit)]
+	now := time.Now()
 	rows := make([]map[string]any, 0, len(tasks))
 	var taskLinks strings.Builder
 	for _, task := range tasks {
@@ -1563,32 +1560,30 @@ func (s *server) tasksReply(mode string) botReply {
 			log.Printf("saturnus: unable to load Lark task link for %s: %v", task.ID, err)
 		}
 		rows = append(rows, map[string]any{
-			"id":        idCell,
+			"id":        withSummaryTitle(idCell, task.Title),
 			"status":    taskStatusOption(task.Status),
-			"title":     task.Title,
 			"issue":     issueRef(task),
 			"prs":       len(s.tasks.PRs(task.ID)),
-			"createdAt": lark.UnixMillis(task.CreatedAt),
+			"createdAt": summaryTime(task.CreatedAt, now, false),
+			"updatedAt": summaryTime(task.UpdatedAt, now, true),
 		})
 	}
-	title := "Tasks"
+	title := "任务列表"
 	if mode == "archived" {
-		title = "Archived Tasks"
+		title = "已归档任务"
+	} else if mode == "all" {
+		title = "全部任务"
 	}
 	return botReply{
 		text: s.tasks.FormatList(tasks) + taskLinks.String(),
-		table: &lark.TableCard{
-			Title: title,
-			Columns: []lark.TableColumn{
-				{Name: "id", Display: "ID", DataType: lark.ColumnMD, Width: "18%"},
-				{Name: "status", Display: "Status", DataType: lark.ColumnOption, Width: "14%"},
-				{Name: "title", Display: "Title", DataType: lark.ColumnText, Width: "34%"},
-				{Name: "issue", Display: "Issue", DataType: lark.ColumnText, Width: "16%"},
-				{Name: "prs", Display: "PRs", DataType: lark.ColumnNumber, Width: "8%"},
-				{Name: "createdAt", Display: "Created", DataType: lark.ColumnDate, DateFormat: "YYYY-MM-DD HH:mm", Width: "10%"},
-			},
-			Rows: rows,
-		},
+		table: summaryTable(summaryTitle(title, total, len(rows)), rows,
+			lark.TableColumn{Name: "id", Display: "任务", DataType: lark.ColumnMD, Width: "31%"},
+			lark.TableColumn{Name: "status", Display: "状态", DataType: lark.ColumnOption, Width: "11%"},
+			lark.TableColumn{Name: "issue", Display: "Issue", DataType: lark.ColumnText, Width: "16%"},
+			lark.TableColumn{Name: "prs", Display: "PR 数", DataType: lark.ColumnNumber, Width: "8%"},
+			lark.TableColumn{Name: "createdAt", Display: "创建时间", DataType: lark.ColumnMD, Width: "17%"},
+			lark.TableColumn{Name: "updatedAt", Display: "上次更新", DataType: lark.ColumnMD, Width: "17%"},
+		),
 	}
 }
 
@@ -1603,22 +1598,18 @@ func filterTasks(tasks []store.Task, want string) []store.Task {
 	return out
 }
 
-func taskStatusColor(status string) string {
+func taskStatusOption(status string) any {
 	switch status {
 	case store.TaskStatusOpen:
-		return "blue"
+		return optionTag("待处理", "blue")
 	case store.TaskStatusInProgress:
-		return "orange"
+		return optionTag("进行中", "orange")
 	case store.TaskStatusDone:
-		return "green"
+		return optionTag("已完成", "green")
 	case store.TaskStatusArchived:
-		return "grey"
+		return optionTag("已归档", "grey")
 	}
-	return ""
-}
-
-func taskStatusOption(status string) any {
-	return optionTag(status, taskStatusColor(status))
+	return optionTag(status, "")
 }
 
 // issueRef renders the bound issue as repo#number, or "-" when none is bound.
@@ -2022,10 +2013,13 @@ func (s *server) taskRefreshReply(target string) botReply {
 	}
 }
 
-// reviewStatusCell retains the lifecycle status color while displaying the
-// last verdict abbreviation and the reviewed-head freshness marker.
+// Keep the badge short. Verdict and freshness appear beside the PR link.
 func reviewStatusCell(req store.ReviewRequest) any {
-	return optionTag(review.ReviewStatusLabel(req, req.Verdict), statusColor(req.Status))
+	label := map[string]string{
+		"pending": "排队中", "reviewing": "审阅中", "succeeded": "已完成",
+		"failed": "失败", "archived": "已归档",
+	}[req.Status]
+	return optionTag(emptyOr(label, req.Status), statusColor(req.Status))
 }
 
 // prsReply lists the open pull requests authored by the current gh user in the
@@ -2056,9 +2050,9 @@ func (s *server) legacyPRsReply() botReply {
 		}
 		return botReply{text: "No open PRs authored by the current gh user in the whitelisted repos."}
 	}
-	if len(prs) > 10 {
-		prs = prs[:10]
-	}
+	now := time.Now()
+	total := len(prs)
+	prs = prs[:min(total, summaryRowLimit)]
 	sort.Slice(prs, func(i, j int) bool {
 		if prs[i].Repo != prs[j].Repo {
 			return prs[i].Repo < prs[j].Repo
@@ -2070,28 +2064,22 @@ func (s *server) legacyPRsReply() botReply {
 	for _, pr := range prs {
 		fmt.Fprintf(&b, "%s#%d %s base=%s head=%s updated=%s\n", pr.Repo, pr.Number, pr.Title, pr.BaseBranch, pr.HeadBranch, pr.UpdatedAt)
 		rows = append(rows, map[string]any{
-			"repo":      fmt.Sprintf("%s#%d", pr.Repo, pr.Number),
-			"title":     pr.Title,
+			"pr":        withSummaryTitle(summaryPR(pr.Repo, pr.Number), pr.Title),
 			"base":      pr.BaseBranch,
 			"head":      pr.HeadBranch,
-			"draft":     boolOption(pr.IsDraft),
-			"updatedAt": lark.UnixMillis(parseRFC3339(pr.UpdatedAt)),
+			"draft":     draftOption(pr.IsDraft),
+			"updatedAt": summaryTime(parseRFC3339(pr.UpdatedAt), now, true),
 		})
 	}
 	return botReply{
 		text: strings.TrimSpace(b.String()),
-		table: &lark.TableCard{
-			Title: "Open PRs",
-			Columns: []lark.TableColumn{
-				{Name: "repo", Display: "Repo#PR", DataType: lark.ColumnText, Width: "18%"},
-				{Name: "title", Display: "Title", DataType: lark.ColumnText, Width: "32%"},
-				{Name: "base", Display: "Base", DataType: lark.ColumnText, Width: "12%"},
-				{Name: "head", Display: "Head", DataType: lark.ColumnText, Width: "12%"},
-				{Name: "draft", Display: "Draft", DataType: lark.ColumnOption, Width: "10%"},
-				{Name: "updatedAt", Display: "Updated", DataType: lark.ColumnDate, DateFormat: "YYYY-MM-DD HH:mm", Width: "16%"},
-			},
-			Rows: rows,
-		},
+		table: summaryTable(summaryTitle("未关闭的 PR", total, len(rows)), rows,
+			lark.TableColumn{Name: "pr", Display: "PR", DataType: lark.ColumnMD, Width: "36%"},
+			lark.TableColumn{Name: "draft", Display: "状态", DataType: lark.ColumnOption, Width: "12%"},
+			lark.TableColumn{Name: "head", Display: "源分支", DataType: lark.ColumnText, Width: "19%"},
+			lark.TableColumn{Name: "base", Display: "目标分支", DataType: lark.ColumnText, Width: "14%"},
+			lark.TableColumn{Name: "updatedAt", Display: "上次更新", DataType: lark.ColumnMD, Width: "19%"},
+		),
 	}
 }
 

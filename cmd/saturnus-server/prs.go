@@ -76,9 +76,8 @@ func (s *server) prListReply(refresh, all bool) botReply {
 		b.WriteString("No tracked open PRs. Use /sat pr <url> to track a PR.\n")
 	}
 	total := len(rows)
-	if total > 10 {
-		rows = rows[:10]
-	}
+	rows = rows[:min(total, summaryRowLimit)]
+	now := time.Now()
 	cells := make([]map[string]any, 0, len(rows))
 	for _, pr := range rows {
 		label, color := pr.CIState, prCIColor(pr.CIState)
@@ -89,8 +88,28 @@ func (s *server) prListReply(refresh, all bool) botReply {
 		if pr.SyncError != "" {
 			fmt.Fprintf(&b, "  sync error: %s\n", pr.SyncError)
 		}
-		cells = append(cells, map[string]any{"repo": fmt.Sprintf("%s#%d", pr.Repo, pr.Number), "title": pr.Title, "base": pr.BaseBranch, "head": pr.HeadBranch,
-			"draft": boolOption(pr.Draft), "ci": optionTag(label, color), "bypass": pr.Counts.Bypass, "checked": lark.UnixMillis(pr.SyncedAt)})
+		primary := summaryPR(pr.Repo, pr.Number)
+		if pr.Draft {
+			primary += " · **草稿**"
+		}
+		if pr.State != "" && !strings.EqualFold(pr.State, "open") {
+			primary += " · **" + summaryText(pr.State, 16) + "**"
+		}
+		if pr.SyncError != "" {
+			primary += " · **同步失败**"
+		}
+		author := "—"
+		if pr.Author != "" {
+			author = "@" + strings.TrimPrefix(pr.Author, "@")
+		}
+		cells = append(cells, map[string]any{
+			"pr":       withSummaryTitle(primary, pr.Title),
+			"ci":       optionTag(label, color),
+			"author":   author,
+			"branches": pr.HeadBranch + " → " + pr.BaseBranch,
+			"bypass":   pr.Counts.Bypass,
+			"checked":  summaryTime(pr.SyncedAt, now, true),
+		})
 	}
 	if total > len(rows) {
 		fmt.Fprintf(&b, "Showing %d of %d tracked PRs.\n", len(rows), total)
@@ -98,25 +117,20 @@ func (s *server) prListReply(refresh, all bool) botReply {
 	if len(notes) > 0 {
 		fmt.Fprintf(&b, "Refresh errors:\n%s", strings.Join(notes, "\n"))
 	}
-	title := "PRs / CI"
+	title := "PR 与 CI"
 	if len(notes) > 0 {
-		title += " (refresh errors)"
+		title += "（刷新异常）"
 	}
 	reply := botReply{text: strings.TrimSpace(b.String())}
 	if len(cells) > 0 {
-		reply.table = &lark.TableCard{Title: title, Columns: []lark.TableColumn{
-			{Name: "repo", Display: "Repo#PR", DataType: lark.ColumnText, Width: "18%"},
-			{Name: "title", Display: "Title", DataType: lark.ColumnText, Width: "24%"},
-			{Name: "base", Display: "Base", DataType: lark.ColumnText, Width: "10%"},
-			{Name: "head", Display: "Head", DataType: lark.ColumnText, Width: "10%"},
-			{Name: "draft", Display: "Draft", DataType: lark.ColumnOption, Width: "6%"},
-			{Name: "ci", Display: "CI", DataType: lark.ColumnOption, Width: "12%"},
-			{Name: "bypass", Display: "Bypass", DataType: lark.ColumnNumber, Width: "6%"},
-			{Name: "checked", Display: "CI checked", DataType: lark.ColumnDate, DateFormat: "YYYY-MM-DD HH:mm", Width: "14%"},
-		}, Rows: cells}
-		if total > len(rows) {
-			reply.table.Description = fmt.Sprintf("Showing %d of %d tracked PRs.\n", len(rows), total)
-		}
+		reply.table = summaryTable(summaryTitle(title, total, len(rows)), cells,
+			lark.TableColumn{Name: "pr", Display: "PR", DataType: lark.ColumnMD, Width: "32%"},
+			lark.TableColumn{Name: "ci", Display: "CI 状态", DataType: lark.ColumnOption, Width: "13%"},
+			lark.TableColumn{Name: "author", Display: "作者", DataType: lark.ColumnText, Width: "12%"},
+			lark.TableColumn{Name: "branches", Display: "源分支 → 目标", DataType: lark.ColumnText, Width: "17%"},
+			lark.TableColumn{Name: "bypass", Display: "Bypass", DataType: lark.ColumnNumber, Width: "9%"},
+			lark.TableColumn{Name: "checked", Display: "上次检查", DataType: lark.ColumnMD, Width: "17%"},
+		)
 		if len(notes) > 0 {
 			reply.table.Description += "Refresh errors:\n" + escapeMarkdown(limitPRText(strings.Join(notes, "\n"), 6000))
 		}

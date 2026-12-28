@@ -32,7 +32,7 @@ gh 需要支持 `api --paginate --slurp`。私有仓库需要读取 PR、Checks�
 
 启动后立即扫描，随后按间隔刷新。扫描对象包含：
 
-- 白名单仓库中指定作者的所有 open PR，分页获取；不是界面显示的前 10 条。
+- 白名单仓库中指定作者的所有 open PR，分页获取，不受聊天展示上限影响。
 - 已有关联 task 或 Saturnus review 的 PR。
 - 通过 `/sat pr` 或 API 显式跟踪的 PR，可以来自其他作者。
 
@@ -55,7 +55,7 @@ gh 需要支持 `api --paginate --slurp`。私有仓库需要读取 PR、Checks�
 
 - `/sat prs` 读取缓存，显示 CI、bypass 数量和最近完整检查时间。缓存为空时尝试发现和刷新。
 - `/sat prs refresh` 显式触发完整扫描，显示部分失败信息；其他成功结果仍然保存。
-- `/sat prs all` 包含已关闭的已跟踪 PR。聊天列表最多显示 10 条；监控和 API 不受此展示限制。
+- `/sat prs all` 包含已关闭的已跟踪 PR。聊天列表每页显示 5 条，最多显示 30 条。监控和 API 不受此展示限制。
 - `/sat pr`、`/sat describe pr` 显式跟踪/刷新一个 PR，并展示每项检查的真实状态、bypass 规则、
   实际被测 SHA、详情链接。也可使用列表中的 `pr_...` ID。
 - `pause/resume` 只修改 Saturnus 的后台轮询开关。暂停时仍可手动刷新；resume 后由下一次扫描刷新，

@@ -418,7 +418,7 @@ printf '%s\n' '[{"number":3,"title":"Fix","headRefName":"fix/x","baseRefName":"r
 		t.Fatalf("expected single-row table, got %#v", reply.table)
 	}
 	row := reply.table.Rows[0]
-	if row["repo"] != "a/b#3" || row["base"] != "release" || row["head"] != "fix/x" {
+	if row["pr"] != "[a/b#3](https://github.com/a/b/pull/3)\n<font color=grey>Fix</font>" || row["base"] != "release" || row["head"] != "fix/x" {
 		t.Fatalf("unexpected row: %#v", row)
 	}
 	if !strings.Contains(reply.text, "base=release") {
@@ -687,12 +687,12 @@ func TestReviewsReplyArchivedMode(t *testing.T) {
 
 	// Default list hides archived reviews.
 	def := srv.reviewsReply("")
-	if len(def.table.Rows) != 1 || def.table.Rows[0]["id"] != "rvw_active" {
+	if len(def.table.Rows) != 1 || !strings.Contains(def.table.Rows[0]["pr"].(string), `rvw\_active`) {
 		t.Fatalf("default list should hide archived, got %#v", def.table.Rows)
 	}
 	// Explicit archived mode shows only archived.
 	arch := srv.reviewsReply("archived")
-	if len(arch.table.Rows) != 1 || arch.table.Rows[0]["id"] != "rvw_arch" {
+	if len(arch.table.Rows) != 1 || !strings.Contains(arch.table.Rows[0]["pr"].(string), `rvw\_arch`) {
 		t.Fatalf("archived list wrong, got %#v", arch.table.Rows)
 	}
 	// All mode shows everything.
@@ -765,8 +765,8 @@ func TestReviewStatusCellOutdatedKeepsColor(t *testing.T) {
 	outdated := store.ReviewRequest{Status: "succeeded", HeadCommit: "abc123", PrHeadCommit: "def456"}
 	cell := reviewStatusCell(outdated)
 	tag := cell.(map[string]any)
-	if tag["text"] != "succeeded / OUTDATED" {
-		t.Fatalf("text = %v, want 'succeeded / OUTDATED'", tag["text"])
+	if tag["text"] != "已完成" || !strings.Contains(reviewSummary(outdated), "**OUTDATED**") {
+		t.Fatalf("missing stale indicator: %v %s", tag, reviewSummary(outdated))
 	}
 	if tag["color"] != "green" {
 		t.Fatalf("color = %v, want green (status color preserved)", tag["color"])
@@ -774,7 +774,7 @@ func TestReviewStatusCellOutdatedKeepsColor(t *testing.T) {
 	current := store.ReviewRequest{Status: "failed", HeadCommit: "abc123", PrHeadCommit: "abc123"}
 	cell = reviewStatusCell(current)
 	tag = cell.(map[string]any)
-	if tag["text"] != "failed" || tag["color"] != "red" {
+	if tag["text"] != "失败" || tag["color"] != "red" || strings.Contains(reviewSummary(current), "OUTDATED") {
 		t.Fatalf("cell = %#v, want failed/red", tag)
 	}
 }
@@ -1048,10 +1048,14 @@ func TestTasksReplyLinksTaskIDToLark(t *testing.T) {
 	}
 	rows := map[string]any{}
 	for _, row := range reply.table.Rows {
-		rows[row["title"].(string)] = row["id"]
+		id, title, ok := strings.Cut(row["id"].(string), "\n")
+		if !ok {
+			t.Fatalf("missing title: %+v", row)
+		}
+		rows[title] = id
 	}
 	want := taskDetailLink(linked.ID, "https://applink.feishu.cn/client/todo/detail?guid=guid")
-	if rows["Linked"] != want || rows["Unlinked"] != taskDetailText(unlinked.ID, 100) || rows["Pending"] != taskDetailText(pending.ID, 100) || rows["Invalid URL"] != taskDetailText(invalid.ID, 100) {
+	if rows["<font color=grey>Linked</font>"] != want || rows["<font color=grey>Unlinked</font>"] != taskDetailText(unlinked.ID, 100) || rows["<font color=grey>Pending</font>"] != taskDetailText(pending.ID, 100) || rows["<font color=grey>Invalid URL</font>"] != taskDetailText(invalid.ID, 100) {
 		t.Fatalf("unexpected rows: %#v", rows)
 	}
 	if !strings.Contains(reply.text, linked.ID+": https://applink.feishu.cn/") {
@@ -1061,7 +1065,7 @@ func TestTasksReplyLinksTaskIDToLark(t *testing.T) {
 		t.Fatal(err)
 	}
 	archived := srv.tasksReply("archived")
-	if archived.table == nil || len(archived.table.Rows) != 1 || archived.table.Rows[0]["id"] != want {
+	if archived.table == nil || len(archived.table.Rows) != 1 || archived.table.Rows[0]["id"] != want+"\n<font color=grey>Linked</font>" {
 		t.Fatalf("archived link missing: %#v", archived.table)
 	}
 }

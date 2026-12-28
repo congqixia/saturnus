@@ -62,6 +62,10 @@ func TestPRCommandsAndAPIPreserveBypassedFailures(t *testing.T) {
 	if listed.table == nil || len(listed.table.Rows) != 1 || listed.table.Rows[0]["bypass"] != 1 {
 		t.Fatalf("CI summary missing: %+v", listed)
 	}
+	row := listed.table.Rows[0]
+	if row["author"] != "@me" || row["branches"] != "feature → main" || row["pr"] != "[a/b#1](https://github.com/a/b/pull/1)\n<font color=grey>CI example</font>" {
+		t.Fatalf("unexpected PR summary: %+v", row)
+	}
 	if tag := listed.table.Rows[0]["ci"].(map[string]any); tag["text"] != "PASS" {
 		t.Fatal(tag)
 	}

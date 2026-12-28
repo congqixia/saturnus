@@ -54,7 +54,7 @@ func TestRefreshReplyIncludesUpdatedReviewsTable(t *testing.T) {
 			if len(reply.table.Rows) != want {
 				t.Fatalf("rows=%#v want %d", reply.table.Rows, want)
 			}
-			if target == "all" && reply.table.Rows[0]["id"] != "rvw_open" {
+			if target == "all" && !strings.Contains(reply.table.Rows[0]["pr"].(string), `rvw\_open`) {
 				t.Fatalf("archived review in active table: %#v", reply.table.Rows)
 			}
 		})

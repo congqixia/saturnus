@@ -14,10 +14,7 @@ func (s *Service) FormatList(tasks []store.Task) string {
 		return "No tasks."
 	}
 	var b strings.Builder
-	for i, task := range tasks {
-		if i >= 10 {
-			break
-		}
+	for _, task := range tasks {
 		prCount := len(s.store.ListTaskPRs(task.ID))
 		fmt.Fprintf(&b, "%s %s %s (%d PRs) %s\n", task.ID, task.Status, task.Title, prCount, task.CreatedAt.Format(time.RFC3339))
 	}

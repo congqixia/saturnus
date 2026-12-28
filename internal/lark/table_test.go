@@ -93,3 +93,13 @@ func TestSendTablePayloadIsValidJSONCard(t *testing.T) {
 		t.Fatalf("payload missing schema 2.0: %s", raw)
 	}
 }
+
+func TestTableAutoHeightAndPagination(t *testing.T) {
+	for _, tc := range []struct{ size, want int }{{5, 5}, {6, 6}, {0, 10}, {11, 10}} {
+		card := buildTableCard(TableCard{PageSize: tc.size, AutoHeight: true})
+		table := card["body"].(map[string]any)["elements"].([]map[string]any)[0]
+		if table["page_size"] != tc.want || table["row_height"] != "auto" {
+			t.Fatalf("page size %d: %+v", tc.size, table)
+		}
+	}
+}

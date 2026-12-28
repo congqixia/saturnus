@@ -1051,7 +1051,7 @@ func (s *Service) LastVerdict(req store.ReviewRequest) string {
 	return verdict
 }
 
-// ReviewStatusLabel is shared by the list card and its text fallback.
+// ReviewStatusLabel combines status, verdict and freshness for the text fallback.
 func ReviewStatusLabel(req store.ReviewRequest, verdict string) string {
 	status := req.Status
 	if short := VerdictAbbreviation(verdict); short != "" {
@@ -1068,10 +1068,7 @@ func (s *Service) FormatList(reqs []store.ReviewRequest) string {
 		return "No reviews."
 	}
 	var b strings.Builder
-	for i, req := range reqs {
-		if i >= 10 {
-			break
-		}
+	for _, req := range reqs {
 		status := ReviewStatusLabel(req, s.LastVerdict(req))
 		fmt.Fprintf(&b, "%s %s %s#%d worker=%s %s\n", req.ID, status, req.Repo, req.PRNumber, WorkerLabel(req.Status, req.WorkerID), req.CreatedAt.Format(time.RFC3339))
 	}

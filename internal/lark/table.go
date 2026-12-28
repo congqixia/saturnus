@@ -58,6 +58,8 @@ type TableColumn struct {
 type TableCard struct {
 	Title       string
 	Description string // optional markdown, rendered above the native table
+	PageSize    int    // 1–10, defaults to 10
+	AutoHeight  bool   // wrap multi-line cells to fit their content
 	Columns     []TableColumn
 	Rows        []map[string]any
 }
@@ -115,7 +117,15 @@ func buildTableCard(card TableCard) map[string]any {
 	if card.Description != "" {
 		elements = append(elements, map[string]any{"tag": "markdown", "content": card.Description})
 	}
-	elements = append(elements, map[string]any{"tag": "table", "page_size": 10, "columns": columns, "rows": card.Rows})
+	pageSize := card.PageSize
+	if pageSize < 1 || pageSize > 10 {
+		pageSize = 10
+	}
+	table := map[string]any{"tag": "table", "page_size": pageSize, "columns": columns, "rows": card.Rows}
+	if card.AutoHeight {
+		table["row_height"] = "auto"
+	}
+	elements = append(elements, table)
 	return map[string]any{
 		"schema": "2.0",
 		"config": map[string]any{"width_mode": "fill"},

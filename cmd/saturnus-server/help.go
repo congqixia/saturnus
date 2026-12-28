@@ -15,6 +15,7 @@ type satHelpCommand struct {
 type satHelpModule struct {
 	name        string
 	title       string
+	color       string
 	description string
 	commands    []satHelpCommand
 }
@@ -22,7 +23,7 @@ type satHelpModule struct {
 // satHelpModules defines the help directory and each module's commands.
 // Keep it in sync with handleBotCommand and the README.
 var satHelpModules = []satHelpModule{
-	{name: "review", title: "PR Reviews", description: "start reviews, inspect findings, and follow up", commands: []satHelpCommand{
+	{name: "review", title: "PR 审阅", color: "orange", description: "发起审阅、查看问题并跟进处理", commands: []satHelpCommand{
 		{"/sat reviews", "list recent PR reviews (archived reviews are hidden)"},
 		{"/sat reviews all|archived", "list PR reviews including archived, or only archived"},
 		{"/sat review <pr-url|review_id> [@user]", "start a review (optionally attribute the requester to @user), or show one review by id"},
@@ -40,13 +41,13 @@ var satHelpModules = []satHelpModule{
 		{"/sat reply <review_id> <message>", "reviewer replies to the requester"},
 		{"/sat requester <review_id> @user|ou_xxx", "update a review's requester (mention the user, or pass an open_id)"},
 	}},
-	{name: "pr", title: "PR & CI", description: "track pull requests and inspect CI checks", commands: []satHelpCommand{
+	{name: "pr", title: "PR 与 CI", color: "green", description: "跟踪 PR，查看 CI 检查结果", commands: []satHelpCommand{
 		{"/sat prs [refresh|all]", "list tracked PRs with CI and bypass counts; refresh discovers and polls all whitelisted PRs"},
 		{"/sat pr <pr-url|owner/repo#number|pr_id>", "track/refresh a PR and show CI check details, including bypass policy"},
 		{"/sat pr pause|resume <pr-url|owner/repo#number|pr_id>", "pause or resume local CI polling for one PR"},
 		{"/sat describe pr <pr-url|owner/repo#number|pr_id>", "show a PR and its CI checks"},
 	}},
-	{name: "task", title: "Feature Tasks", description: "manage tasks and their related items", commands: []satHelpCommand{
+	{name: "task", title: "任务", color: "blue", description: "管理任务及关联的 Issue、PR 和文档", commands: []satHelpCommand{
 		{"/sat tasks", "list feature tasks (archived tasks are hidden)"},
 		{"/sat tasks all|archived", "list tasks including archived, or only archived"},
 		{"/sat task <task_id> [page]", "show task details and related items"},
@@ -67,7 +68,7 @@ var satHelpModules = []satHelpModule{
 		{"/sat task refresh <task_id|all>", "re-sync issue/PR/review/Feishu-task state"},
 		{"/sat task close <task_id>", "archive a task"},
 	}},
-	{name: "session", title: "Sessions & Approvals", description: "inspect tool sessions and manage approvals", commands: []satHelpCommand{
+	{name: "session", title: "会话与审批", color: "purple", description: "查看工具会话，处理审批请求", commands: []satHelpCommand{
 		{"/sat sessions", "list recent sessions"},
 		{"/sat pending", "list pending approvals"},
 		{"/sat session <session_id>", "show one session"},
@@ -75,7 +76,7 @@ var satHelpModules = []satHelpModule{
 		{"/sat deny <request_id> <reason>", "deny a pending request"},
 		{"/sat autopass on|off <session_id>", "toggle auto-approve for a session"},
 	}},
-	{name: "report", title: "Org Change Reports", description: "run the periodic org-instance change report; configure items (what each collector watches) and recipients", commands: []satHelpCommand{
+	{name: "report", title: "变更报告", color: "turquoise", description: "查看实例变更，配置监控项和接收人", commands: []satHelpCommand{
 		{"/sat report", "run one manual report pass now and reply with a summary"},
 		{"/sat report status", "show module switch, interval, collectors, items, recipients, and watermarks"},
 		{"/sat report item", "list command-set collector items"},
@@ -91,7 +92,7 @@ var satHelpModules = []satHelpModule{
 		{"/sat report recipients rm dm [item_id] <ou_xxx>", "remove a DM recipient"},
 		{"/sat report recipients rm chat [item_id] <chat_id>", "remove a group recipient"},
 	}},
-	{name: "admin", title: "Groups & Users", description: "configure groups and look up users", commands: []satHelpCommand{
+	{name: "admin", title: "群组与用户", color: "grey", description: "设置群组模式，查询用户信息", commands: []satHelpCommand{
 		{"/sat groups", "list groups the bot has joined and their modes"},
 		{"/sat group [chat_id]", "show a group's mode (defaults to the current group)"},
 		{"/sat group mode <flags> [chat_id]", "set a group's mode flags (review, report, or report|review); omit chat_id when running inside the group"},
@@ -101,41 +102,52 @@ var satHelpModules = []satHelpModule{
 }
 
 func helpReply(args []string) botReply {
-	title := "Saturnus Help"
-	var commands []satHelpCommand
-	for _, module := range satHelpModules {
-		commands = append(commands, satHelpCommand{"/sat help " + module.name, module.description})
-	}
-	prefix := ""
-	footer := "Use /sat help <module> to view commands."
-	if len(args) > 1 {
-		prefix = "Usage: /sat help [module]\n\n"
-	} else if len(args) == 1 {
-		found := false
+	var text strings.Builder
+	if len(args) == 1 {
 		for _, module := range satHelpModules {
-			if module.name == args[0] {
-				title += " — " + module.title
-				commands = module.commands
-				footer = "Use /sat help to view all modules."
-				found = true
-				break
+			if module.name != args[0] {
+				continue
 			}
+			rows := make([]map[string]any, 0, len(module.commands))
+			for _, command := range module.commands {
+				fmt.Fprintf(&text, "%s - %s\n", command.command, command.description)
+				rows = append(rows, map[string]any{"command": command.command, "description": command.description})
+			}
+			text.WriteString("\nUse /sat help to view all modules.")
+			// Plain text preserves literal placeholders and optional arguments.
+			table := summaryTable("Saturnus · "+module.title, rows,
+				lark.TableColumn{Name: "command", Display: "命令", DataType: lark.ColumnText, Width: "45%"},
+				lark.TableColumn{Name: "description", Display: "说明", DataType: lark.ColumnText, Width: "55%"},
+			)
+			table.Description = "输入 **/sat help** 查看全部模块。"
+			return botReply{text: text.String(), table: table}
 		}
-		if !found {
-			prefix = fmt.Sprintf("Unknown help module %q.\n\n", args[0])
-		}
+		fmt.Fprintf(&text, "Unknown help module %q.\n\n", args[0])
+	} else if len(args) > 1 {
+		text.WriteString("Usage: /sat help [module]\n\n")
 	}
-	var text, md strings.Builder
-	text.WriteString(prefix)
-	md.WriteString(escapeMarkdown(prefix))
-	for _, command := range commands {
-		fmt.Fprintf(&text, "%s - %s\n", command.command, command.description)
-		fmt.Fprintf(&md, "**%s** — %s\n", command.command, command.description)
+
+	description := "输入下方命令查看对应模块的用法。"
+	if text.Len() > 0 {
+		description = summaryText(text.String(), 128) + "\n" + description
 	}
-	fmt.Fprintf(&text, "\n%s", footer)
-	fmt.Fprintf(&md, "\n%s", footer)
-	return botReply{
-		text: text.String(),
-		md:   &lark.MarkdownCard{Title: title, Content: md.String()},
+	rows := make([]map[string]any, 0, len(satHelpModules))
+	for _, module := range satHelpModules {
+		command := "/sat help " + module.name
+		fmt.Fprintf(&text, "%s - %s\n", command, module.description)
+		rows = append(rows, map[string]any{
+			"module":      lark.OptionTag(module.title, module.color),
+			"command":     command,
+			"description": module.description,
+		})
 	}
+	text.WriteString("\nUse /sat help <module> to view commands.")
+	table := summaryTable("Saturnus · 命令目录", rows,
+		lark.TableColumn{Name: "module", Display: "模块", DataType: lark.ColumnOption, Width: "20%"},
+		lark.TableColumn{Name: "command", Display: "帮助命令", DataType: lark.ColumnText, Width: "30%"},
+		lark.TableColumn{Name: "description", Display: "功能", DataType: lark.ColumnText, Width: "50%"},
+	)
+	table.PageSize = len(rows) // Keep the short module directory on one page.
+	table.Description = description
+	return botReply{text: text.String(), table: table}
 }

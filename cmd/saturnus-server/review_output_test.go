@@ -44,7 +44,8 @@ func TestReviewListUsesPriorVerdictWithoutChangingCurrentResult(t *testing.T) {
 			want := "reviewing / " + tc.short + " / OUTDATED"
 			reply := srv.reviewsReply("")
 			tag := reply.table.Rows[0]["status"].(map[string]any)
-			if tag["text"] != want || tag["color"] != "orange" || !strings.Contains(reply.text, want) || !strings.Contains(svc.FormatList([]store.ReviewRequest{req}), want) {
+			cell := reply.table.Rows[0]["pr"].(string)
+			if tag["text"] != "审阅中" || !strings.Contains(cell, "**"+tc.short+"** · **OUTDATED**") || tag["color"] != "orange" || !strings.Contains(reply.text, want) || !strings.Contains(svc.FormatList([]store.ReviewRequest{req}), want) {
 				t.Fatalf("last conclusion omitted or changed status color: tag=%v text=%s", tag, reply.text)
 			}
 			stored, _ := st.GetReview(req.ID)

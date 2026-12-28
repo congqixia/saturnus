@@ -77,6 +77,7 @@ export type ReviewRun = {
   tool: string
   verdict?: string
   summary?: string
+  new_findings?: { p0: number; p1: number; p2: number }
   started_at: string
   completed_at?: string
   updated_at: string

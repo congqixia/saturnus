@@ -2356,7 +2356,7 @@ func (s *server) describeReviewReply(id string) botReply {
 	// Keep the text metadata format without reinserting the tool transcript.
 	textReq := req
 	textReq.ResultText = ""
-	text := s.reviews.FormatOne(textReq) + "\n\n" + review.FindingSummary(findings) + "\nDetails: /sat findings " + req.ID
+	text := s.reviews.FormatOne(textReq) + "\n\n" + review.ResultFindingSummary(req, findings, runs) + "\nDetails: /sat findings " + req.ID
 	if len(findings) > 0 && req.Verdict == "" {
 		text += "\nPrevious findings; the current run has no verdict."
 	}
@@ -2517,7 +2517,7 @@ func formatReviewMarkdown(req store.ReviewRequest, tool string, findings []store
 			fmt.Fprintf(&b, "**Summary**: %s\n", escapeMarkdown(review.FindingText(req.Summary, 1000)))
 		}
 	}
-	fmt.Fprintf(&b, "\n%s\nDetails: `/sat findings %s`\n", review.FindingSummary(findings), req.ID)
+	fmt.Fprintf(&b, "\n%s\nDetails: `/sat findings %s`\n", review.ResultFindingSummary(req, findings, runs), req.ID)
 	if len(findings) > 0 && req.Verdict == "" {
 		b.WriteString("Previous findings; the current run has no verdict.\n")
 	}

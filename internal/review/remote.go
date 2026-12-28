@@ -212,21 +212,7 @@ func (s *Service) CompleteRemoteRun(reviewID, runID, workerID string, ok bool, h
 		return fmt.Errorf("review %s is no longer owned by worker %s (stale completion dropped)", reviewID, workerID)
 	}
 	reviewlog.Event{Name: "completed", Component: "server", Kind: "review", ReviewID: reviewID, RunID: runID, WorkerID: workerID, Repo: req.Repo, PRNumber: req.PRNumber, Status: status, Error: errText}.Log()
-	// Publish inline comments (plus the verdict review) when enabled and the
-	// run produced a structured verdict.
-	if status == "succeeded" && s.cfg.PostInlineComments && req.Verdict != "" && req.CommentsPostedAt.IsZero() {
-		if posted, perr := s.PostPRInlineComments(req); perr != nil {
-			logf("post inline comments for %s: %v", req.ID, perr)
-		} else {
-			if posted > 0 {
-				logf("posted %d inline comment(s) for %s", posted, req.ID)
-			}
-			if err := s.store.SetCommentsPosted(req.ID, time.Now().UTC()); err != nil {
-				logf("mark comments posted for %s: %v", req.ID, err)
-			}
-		}
-	}
-	s.notifyReviewer(req, runID)
+	s.publishAndNotify(req, runID)
 	return nil
 }
 

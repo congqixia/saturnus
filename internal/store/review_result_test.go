@@ -32,7 +32,7 @@ func TestSaveReviewResultRollsBackVerdictWhenFindingsFail(t *testing.T) {
 	}
 	req, _ = st.GetReview(req.ID)
 	run, _ = st.CurrentRun(req.ID)
-	if req.Verdict != "" || run.Verdict != "" || len(st.ListFindings(req.ID)) != 0 {
+	if req.Verdict != "" || run.Verdict != "" || run.NewFindings != nil || len(st.ListFindings(req.ID)) != 0 {
 		t.Fatalf("partially saved result: review=%+v run=%+v", req, run)
 	}
 }

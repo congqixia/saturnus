@@ -121,12 +121,22 @@ type ReviewRun struct {
 	// Verdict is the structured review opinion of this run (lgtm /
 	// request_change / nit_comments), and Summary is its short overview. Both
 	// are set when the tool submitted a machine-readable result for this run.
-	Verdict     string    `json:"verdict"`
-	Summary     string    `json:"summary"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	Verdict     string         `json:"verdict"`
+	Summary     string         `json:"summary"`
+	NewFindings *FindingCounts `json:"new_findings,omitempty"`
+	StartedAt   time.Time      `json:"started_at"`
+	CompletedAt time.Time      `json:"completed_at,omitempty"`
+	UpdatedAt   time.Time      `json:"updated_at"`
 }
+
+// FindingCounts records severities at first submission, before later runs can edit them.
+type FindingCounts struct {
+	P0 int `json:"p0"`
+	P1 int `json:"p1"`
+	P2 int `json:"p2"`
+}
+
+func (c FindingCounts) Total() int { return c.P0 + c.P1 + c.P2 }
 
 type ReviewRequest struct {
 	ID              string `json:"id"`
@@ -710,6 +720,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"review_requests", "pr_state", "TEXT NOT NULL DEFAULT ''"},
 		{"review_requests", "worker_id", "TEXT NOT NULL DEFAULT ''"},
 		{"review_runs", "worker_id", "TEXT NOT NULL DEFAULT ''"},
+		{"review_runs", "new_p0", "INTEGER"},
+		{"review_runs", "new_p1", "INTEGER"},
+		{"review_runs", "new_p2", "INTEGER"},
 		{"review_reactions", "worker_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.definition); err != nil {
@@ -1907,10 +1920,12 @@ func (s *Store) UpdateReviewRun(run ReviewRun) error {
 	return err
 }
 
+const reviewRunColumns = `id, review_id, seq, status, head_commit, retry_reason, session_id, worker_id, result_text, error, tool, verdict, summary, started_at, completed_at, updated_at, new_p0, new_p1, new_p2`
+
 // CurrentRun returns the in-flight run for a review (status 'running'), if any.
 func (s *Store) CurrentRun(reviewID string) (ReviewRun, error) {
 	row := s.db.QueryRow(`
-		SELECT id, review_id, seq, status, head_commit, retry_reason, session_id, worker_id, result_text, error, tool, verdict, summary, started_at, completed_at, updated_at
+		SELECT `+reviewRunColumns+`
 		FROM review_runs
 		WHERE review_id = ? AND status = 'running'
 		ORDER BY seq DESC
@@ -1929,7 +1944,7 @@ func (s *Store) CurrentRun(reviewID string) (ReviewRun, error) {
 // ListRuns returns every run of a review in execution order (oldest first).
 func (s *Store) ListRuns(reviewID string) []ReviewRun {
 	rows, err := s.db.Query(`
-		SELECT id, review_id, seq, status, head_commit, retry_reason, session_id, worker_id, result_text, error, tool, verdict, summary, started_at, completed_at, updated_at
+		SELECT `+reviewRunColumns+`
 		FROM review_runs
 		WHERE review_id = ?
 		ORDER BY seq ASC
@@ -2613,14 +2628,18 @@ func scanReviewRequest(row reviewRequestScanner) (ReviewRequest, error) {
 
 func scanReviewRun(row reviewRunScanner) (ReviewRun, error) {
 	var run ReviewRun
+	var p0, p1, p2 sql.NullInt64
 	var startedAt string
 	var updatedAt string
 	var completedAt sql.NullString
 	if err := row.Scan(
 		&run.ID, &run.ReviewID, &run.Seq, &run.Status, &run.HeadCommit, &run.RetryReason, &run.SessionID,
-		&run.WorkerID, &run.ResultText, &run.Error, &run.Tool, &run.Verdict, &run.Summary, &startedAt, &completedAt, &updatedAt,
+		&run.WorkerID, &run.ResultText, &run.Error, &run.Tool, &run.Verdict, &run.Summary, &startedAt, &completedAt, &updatedAt, &p0, &p1, &p2,
 	); err != nil {
 		return ReviewRun{}, err
+	}
+	if p0.Valid && p1.Valid && p2.Valid {
+		run.NewFindings = &FindingCounts{P0: int(p0.Int64), P1: int(p1.Int64), P2: int(p2.Int64)}
 	}
 	run.StartedAt, _ = parseTime(startedAt)
 	run.UpdatedAt, _ = parseTime(updatedAt)

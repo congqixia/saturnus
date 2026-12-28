@@ -125,7 +125,7 @@ func TestFindingCommandPaginatesAndKeepsDescribeCompact(t *testing.T) {
 	}
 	description := srv.describeReviewReply(req.ID)
 	for _, output := range []string{description.text, description.md.Content} {
-		if len(output) > 2500 || strings.Contains(output, "finding content") || strings.Contains(output, "中文内容") || !strings.Contains(output, "Findings: 12") || !strings.Contains(output, "Concise conclusion") {
+		if len(output) > 2500 || strings.Contains(output, "finding content") || strings.Contains(output, "中文内容") || !strings.Contains(output, "New findings this round: unknown") || !strings.Contains(output, "Findings: 12") || !strings.Contains(output, "Concise conclusion") {
 			t.Fatalf("description grew with findings: %s", output)
 		}
 	}

@@ -578,13 +578,19 @@ summary once a review succeeds with a structured verdict:
 PR 评审完成：owner/repo#42
 https://github.com/owner/repo/pull/42
 Verdict: Request change
-Findings: 3 项 (P0: 1, P1: 1, P2: 1)
-已发布 2 条 inline comment 到 PR
+本轮新增 findings：3 项（P0: 1, P1: 1, P2: 1）
+本轮自动新发 inline comment：2 条
+历轮累计 findings：7 项
 review: rvw_xxx
 ```
 
 The same notification is sent after each successful retry with a structured
-verdict. `GET /api/reviews/{id}` returns `requester_notifications`, containing
+verdict. New findings are counted when first submitted. The inline count includes
+comments created during automatic publication for that run, including previously
+unpublished findings. Partial publication is flagged. Runs predating these
+counts show an unknown new-finding count.
+
+`GET /api/reviews/{id}` returns `requester_notifications`, containing
 the message snapshot, recipient, run ID, timestamp, and delivery status (`pending`,
 `sent`, or `failed`, with an error when available). A pending record means the
 delivery outcome was not recorded, for example if the server stopped mid-send.

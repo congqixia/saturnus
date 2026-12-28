@@ -32,6 +32,7 @@ func (s *Service) completionResult(req *store.ReviewRequest, status, output, err
 	run, runErr := s.store.CurrentRun(req.ID)
 	if fresh, err := s.store.GetReview(req.ID); err == nil {
 		req.Verdict, req.Summary = fresh.Verdict, fresh.Summary
+		req.CommentsPostedAt = fresh.CommentsPostedAt
 	}
 	if status != "succeeded" || s.cfg.ResultAPIURL == "" {
 		return status, errText

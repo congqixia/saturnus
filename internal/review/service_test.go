@@ -1318,7 +1318,7 @@ func TestFinishRecordsRunOutcome(t *testing.T) {
 	svc := &Service{store: st, lark: &fakeLark{enabled: true}, cfg: Config{}}
 	req.HeadCommit = "abc1234"
 	req.SessionID = "ses_1"
-	svc.finish(&req, "succeeded", "review ok", "")
+	svc.finish(&req, run.ID, "succeeded", "review ok", "")
 
 	runs := st.ListRuns(req.ID)
 	if len(runs) != 1 {
@@ -2745,81 +2745,126 @@ func TestPostPendingCommentsConvergesForPartialPost(t *testing.T) {
 }
 
 func TestNotifyRequesterResult(t *testing.T) {
-	st, err := store.Open(t.TempDir() + "/saturnus.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	newReviewingReview(t, st, "rvw_reqnotify")
-
-	svc := New(st, &fakeLark{enabled: true}, Config{Enabled: true, NotifyRequester: true})
-	if err := svc.IngestResult("rvw_reqnotify", "request_change", "needs work", []Finding{
-		{Severity: "P0", Path: "a.go", Line: 1, Message: "blocking"},
-		{Severity: "P1", Path: "b.go", Line: 2, Message: "should fix"},
-		{Severity: "P2", Path: "c.go", Line: 3, Message: "nit"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	req, err := svc.Get("rvw_reqnotify")
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Status = "succeeded"
+	st := refreshStore(t)
+	req := newReviewingReview(t, st, "rvw_reqnotify")
 	req.RequesterOpenID = "ou_requester"
-	req.PRURL = "https://github.com/a/b/pull/1"
 	if _, err := st.UpdateReview(req); err != nil {
 		t.Fatal(err)
 	}
-	// Two of the three findings already posted as inline comments.
-	findings := svc.ListFindings("rvw_reqnotify")
-	if err := st.SetFindingCommentID(findings[0].ID, "100"); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetFindingCommentID(findings[1].ID, "101"); err != nil {
-		t.Fatal(err)
-	}
-	fake := svc.lark.(*fakeLark)
-	fake.sent = nil
-
-	run, err := st.CreateReviewRun(store.ReviewRun{ReviewID: req.ID, Status: "succeeded"})
+	run, err := st.CurrentRun(req.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.notifyRequesterResult(req, run.ID)
-
-	if len(fake.sent) != 1 {
-		t.Fatalf("expected 1 requester DM, got %#v", fake.sent)
+	fake := &fakeLark{enabled: true}
+	svc := New(st, fake, Config{Enabled: true, NotifyRequester: true, ReviewerChatID: "review-chat",
+		PostInlineComments: true, GHCli: fakeGHPostResolve(t, "123456")})
+	svc.SetJobSink(func(string, string) {})
+	var first []Finding
+	for i := 1; i <= 4; i++ {
+		first = append(first, Finding{Severity: "P2", Path: "a.go", Line: i, Message: "nit"})
 	}
-	msg := fake.sent[0]
-	for _, want := range []string{
-		"ou_requester", "PR 评审完成", "a/b#1", "Verdict: Request change",
-		"Findings: 3 项 (P0: 1, P1: 1, P2: 1)", "已发布 2 条 inline comment 到 PR",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("requester message missing %q: %s", want, msg)
+	if err := svc.IngestRunResult(req.ID, run.ID, "nit_comments", "Four nits", first); err != nil {
+		t.Fatal(err)
+	}
+	svc.finish(&req, run.ID, "succeeded", "", "")
+	history, err := svc.ListRequesterNotifications(req.ID)
+	if err != nil || len(history) != 1 {
+		t.Fatalf("first round notifications: %+v, %v", history, err)
+	}
+	initial := history[0]
+	if len(fake.sent) != 1 || initial.RunID != run.ID || initial.Status != "sent" || initial.RequesterOpenID != req.RequesterOpenID || !strings.Contains(fake.sent[0], initial.Message) {
+		t.Fatalf("first round delivery: %+v, %v", initial, fake.sent)
+	}
+	for _, want := range []string{"Verdict: Nit comments", "本轮新增 findings：4 项（P0: 0, P1: 0, P2: 4）", "本轮自动新发 inline comment：4 条", "历轮累计 findings：4 项"} {
+		if !strings.Contains(initial.Message, want) {
+			t.Fatalf("missing %q: %s", want, initial.Message)
 		}
 	}
-	notifications, err := svc.ListRequesterNotifications(req.ID)
-	if err != nil || len(notifications) != 1 {
-		t.Fatalf("notifications: %#v, %v", notifications, err)
-	}
-	if n := notifications[0]; n.RunID != run.ID || n.Status != "sent" || n.RequesterOpenID != req.RequesterOpenID || !strings.Contains(fake.sent[0], n.Message) {
-		t.Fatalf("incorrect notification: %#v", n)
-	}
 
-	// A retry gets a separate immutable snapshot, including a failed delivery.
-	retry, err := st.CreateReviewRun(store.ReviewRun{ReviewID: req.ID, Status: "succeeded"})
+	req, err = svc.retryFinished(&req, MessageContext{}, "new commit")
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.lark = firstResultDeliveryFails{fakeLark: &fakeLark{enabled: true}}
-	svc.notifyRequesterResult(req, retry.ID)
-	notifications, err = svc.ListRequesterNotifications(req.ID)
-	if err != nil || len(notifications) != 2 {
-		t.Fatalf("notifications: %#v, %v", notifications, err)
+	job, err := svc.StartRemote(req, "worker")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n := notifications[1]; n.RunID != retry.ID || n.Status != "failed" || n.Error != "delivery failed" {
-		t.Fatalf("retry notification: %#v", n)
+	var updates []Finding
+	for _, f := range svc.ListFindings(req.ID) {
+		updates = append(updates, Finding{ID: f.ID, Status: "addressed"})
+	}
+	if err := svc.IngestRunResult(req.ID, job.RunID, "lgtm", "Prior nits addressed", updates); err != nil {
+		t.Fatal(err)
+	}
+	retryLark := &fakeLark{enabled: true}
+	svc.lark = firstResultDeliveryFails{retryLark}
+	if err := svc.CompleteRemoteRun(req.ID, job.RunID, "worker", true, "new-head", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	history, err = svc.ListRequesterNotifications(req.ID)
+	if err != nil || len(history) != 2 || history[0].Message != initial.Message {
+		t.Fatalf("retry history: %+v, %v", history, err)
+	}
+	retry := history[1]
+	if retry.RunID != job.RunID || retry.Status != "failed" || retry.Error != "delivery failed" {
+		t.Fatalf("retry notification: %+v", retry)
+	}
+	for _, want := range []string{"Verdict: LGTM", "本轮新增 findings：0 项", "本轮自动新发 inline comment：0 条", "历轮累计 findings：4 项"} {
+		if !strings.Contains(retry.Message, want) {
+			t.Fatalf("missing %q: %s", want, retry.Message)
+		}
+	}
+	if len(retryLark.chatSent) != 2 || !strings.Contains(retryLark.chatSent[0], "New findings this round: 0") || !strings.Contains(retryLark.chatSent[0], "All rounds — Findings: 4") || !strings.Contains(retryLark.chatSent[0], "本轮自动新发 inline comment：0 条") {
+		t.Fatalf("reviewer messages: %v", retryLark.chatSent)
+	}
+}
+
+func TestNewFindingCountsAcrossLegacyBatches(t *testing.T) {
+	st := refreshStore(t)
+	req := newReviewingReview(t, st, "rvw_batches")
+	svc := New(st, &fakeLark{}, Config{Enabled: true})
+	if err := svc.IngestResult(req.ID, "nit_comments", "First batch", []Finding{{Severity: "P2", Path: "a.go", Message: "nit"}}); err != nil {
+		t.Fatal(err)
+	}
+	first := svc.ListFindings(req.ID)[0]
+	if err := svc.IngestResult(req.ID, "request_change", "Second batch", []Finding{
+		{ID: first.ID, Severity: "P1", Status: "open"},
+		{Severity: "P0", Path: "b.go", Message: "blocking"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.LatestRun(req.ID)
+	if err != nil || run.NewFindings == nil || *run.NewFindings != (store.FindingCounts{P0: 1, P2: 1}) {
+		t.Fatalf("expected severities at first submission: %+v, %v", run.NewFindings, err)
+	}
+}
+
+func TestNotifyRequesterPartialPublishIncludesPriorFinding(t *testing.T) {
+	st := refreshStore(t)
+	req := newReviewingReview(t, st, "rvw_partial")
+	req.RequesterOpenID = "ou_requester"
+	run, err := st.CurrentRun(req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveFindings(req.ID, "", []store.ReviewFinding{{Severity: "P0", Path: "old.go", Line: 1, Message: "previously unpublished"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FGH_LOG", filepath.Join(t.TempDir(), "gh.log"))
+	t.Setenv("FGH_FAIL", "new.go")
+	fake := &fakeLark{enabled: true}
+	svc := New(st, fake, Config{Enabled: true, NotifyRequester: true, PostInlineComments: true, GHCli: (&fakeGHPost{}).ghScript(t)})
+	if err := svc.IngestRunResult(req.ID, run.ID, "request_change", "Fix issue", []Finding{{Severity: "P1", Path: "new.go", Line: 2, Message: "fix"}}); err != nil {
+		t.Fatal(err)
+	}
+	svc.finish(&req, run.ID, "succeeded", "", "")
+	if len(fake.sent) != 1 {
+		t.Fatalf("requester messages: %v", fake.sent)
+	}
+	for _, want := range []string{"本轮新增 findings：1 项（P0: 0, P1: 1, P2: 0）", "本轮自动新发 inline comment：1 条（PR 发布未全部完成）", "历轮累计 findings：2 项"} {
+		if !strings.Contains(fake.sent[0], want) {
+			t.Fatalf("missing %q: %s", want, fake.sent[0])
+		}
 	}
 }
 
@@ -2842,7 +2887,7 @@ func TestNotifyRequesterResultGating(t *testing.T) {
 	// Disabled -> no message.
 	svc := New(st, &fakeLark{enabled: true}, Config{Enabled: true})
 	fake := svc.lark.(*fakeLark)
-	svc.notifyRequesterResult(req)
+	svc.notifyReviewer(req, "", 0, nil)
 	if len(fake.sent) != 0 {
 		t.Fatalf("expected no message when NotifyRequester off, got %#v", fake.sent)
 	}
@@ -2850,7 +2895,7 @@ func TestNotifyRequesterResultGating(t *testing.T) {
 	// Enabled but no requester -> no message.
 	svc.cfg.NotifyRequester = true
 	req.RequesterOpenID = ""
-	svc.notifyRequesterResult(req)
+	svc.notifyReviewer(req, "", 0, nil)
 	if len(fake.sent) != 0 {
 		t.Fatalf("expected no message without requester, got %#v", fake.sent)
 	}
@@ -2858,7 +2903,7 @@ func TestNotifyRequesterResultGating(t *testing.T) {
 	// Enabled but not succeeded -> no message.
 	req.RequesterOpenID = "ou_requester"
 	req.Status = "reviewing"
-	svc.notifyRequesterResult(req)
+	svc.notifyReviewer(req, "", 0, nil)
 	if len(fake.sent) != 0 {
 		t.Fatalf("expected no message while reviewing, got %#v", fake.sent)
 	}

@@ -25,6 +25,10 @@ import { useControlPlaneStore } from './stores/controlPlane'
 import TaskActions from './TaskActions.vue'
 
 const store = useControlPlaneStore()
+const newFindingCount = computed(() => {
+  const counts = store.selectedReviewRuns.at(-1)?.new_findings
+  return counts ? counts.p0 + counts.p1 + counts.p2 : 'unknown'
+})
 let timer: number | undefined
 const taskSyncWarning = ref('')
 
@@ -540,12 +544,13 @@ import { h } from 'vue'
                       {{ verdictLabel(store.selectedReview.verdict) }}
                     </NTag>
                   </div>
+                  <p>New findings this round: {{ newFindingCount }}</p>
                   <p v-if="store.selectedReview.summary" class="review-summary">
                     {{ store.selectedReview.summary }}
                   </p>
                 </template>
                 <div v-if="store.selectedReviewFindings.length" class="review-findings">
-                  <strong>Findings</strong>
+                  <strong>Findings across all rounds ({{ store.selectedReviewFindings.length }})</strong>
                   <p v-if="!store.selectedReview.verdict">Previous findings; the current run has no verdict.</p>
                   <ul>
                     <li v-for="f in store.selectedReviewFindings" :key="f.id" class="finding">

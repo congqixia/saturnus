@@ -21,8 +21,21 @@ func FindingSummary(findings []store.ReviewFinding) string {
 		}
 		status[s]++
 	}
-	return fmt.Sprintf("Findings: %d (P0: %d, P1: %d, P2: %d)\nStatus: open=%d addressed=%d commented=%d resolved=%d",
+	return fmt.Sprintf("All rounds — Findings: %d (P0: %d, P1: %d, P2: %d)\nStatus: open=%d addressed=%d commented=%d resolved=%d",
 		len(findings), severity["P0"], severity["P1"], severity["P2"], status["open"], status["addressed"], status["commented"], status["resolved"])
+}
+
+// ResultFindingSummary labels the current structured result separately from the review history.
+func ResultFindingSummary(req store.ReviewRequest, findings []store.ReviewFinding, runs []store.ReviewRun) string {
+	history := FindingSummary(findings)
+	if req.Verdict == "" {
+		return history
+	}
+	if len(runs) == 0 || runs[len(runs)-1].NewFindings == nil {
+		return "New findings this round: unknown\n" + history
+	}
+	c := runs[len(runs)-1].NewFindings
+	return fmt.Sprintf("New findings this round: %d (P0: %d, P1: %d, P2: %d)\n%s", c.Total(), c.P0, c.P1, c.P2, history)
 }
 
 func FindingPage(findings []store.ReviewFinding, page int) ([]store.ReviewFinding, int, error) {

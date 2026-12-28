@@ -1466,8 +1466,7 @@ func (s *Service) process(id string) {
 
 	contextID, err := s.ContextID(req.ID)
 	if err != nil {
-		s.finish(&req, "failed", "", "read review context: "+err.Error())
-		s.notifyReviewer(req)
+		s.finish(&req, run.ID, "failed", "", "read review context: "+err.Error())
 		return
 	}
 	info := ResolvePRInfo(ctx, s.cfg.GHCli, req.Repo, req.PRNumber)
@@ -1491,20 +1490,17 @@ func (s *Service) process(id string) {
 
 	repoRoot, ok := s.repoDirFor(req.Repo)
 	if !ok {
-		s.finish(&req, "failed", "", fmt.Sprintf("repo %s not in review whitelist (SATURNUS_REVIEW_REPOS or SATURNUS_REVIEW_REPOS_FILE)", req.Repo))
-		s.notifyReviewer(req)
+		s.finish(&req, run.ID, "failed", "", fmt.Sprintf("repo %s not in review whitelist (SATURNUS_REVIEW_REPOS or SATURNUS_REVIEW_REPOS_FILE)", req.Repo))
 		return
 	}
 	if !IsGitDir(repoRoot) {
-		s.finish(&req, "failed", "", fmt.Sprintf("local checkout not found at %q (check SATURNUS_REVIEW_REPOS or SATURNUS_REVIEW_REPOS_FILE)", repoRoot))
-		s.notifyReviewer(req)
+		s.finish(&req, run.ID, "failed", "", fmt.Sprintf("local checkout not found at %q (check SATURNUS_REVIEW_REPOS or SATURNUS_REVIEW_REPOS_FILE)", repoRoot))
 		return
 	}
 
 	guide, err := s.loadGuide(req.Repo, repoRoot)
 	if err != nil {
-		s.finish(&req, "failed", "", "load review guide: "+err.Error())
-		s.notifyReviewer(req)
+		s.finish(&req, run.ID, "failed", "", "load review guide: "+err.Error())
 		return
 	}
 
@@ -1520,8 +1516,7 @@ func (s *Service) process(id string) {
 
 	priorFindings, err := s.priorFindingsForRun(ctx, req)
 	if err != nil {
-		s.finish(&req, "failed", "", err.Error())
-		s.notifyReviewer(req)
+		s.finish(&req, run.ID, "failed", "", err.Error())
 		return
 	}
 	resultAPIURL := s.resultCallbackURL(req.ID, run.ID)
@@ -1544,15 +1539,13 @@ func (s *Service) process(id string) {
 		PriorFindings:       priorFindings,
 	})
 	if err != nil {
-		s.finish(&req, "failed", "", "render command: "+err.Error())
-		s.notifyReviewer(req)
+		s.finish(&req, run.ID, "failed", "", "render command: "+err.Error())
 		return
 	}
 
 	logFile, runLogFile, err := openReviewLog(s.cfg.LogDir, req.ID, run.ID)
 	if err != nil {
-		s.finish(&req, "failed", "", "prepare log: "+err.Error())
-		s.notifyReviewer(req)
+		s.finish(&req, run.ID, "failed", "", "prepare log: "+err.Error())
 		return
 	}
 	defer logFile.Close()
@@ -1604,34 +1597,11 @@ func (s *Service) process(id string) {
 	}
 	clean := stripANSI(output)
 	req.RetryReason = ""
-	// Merge any structured result the tool POSTed to the server while this run
-	// was executing (the POST handler writes verdict/summary onto the review
-	// row, so the run record below can preserve them alongside the text).
-	if fresh, err := s.store.GetReview(req.ID); err == nil {
-		req.Verdict = fresh.Verdict
-		req.Summary = fresh.Summary
-	}
 	if runErr != nil {
-		s.finish(&req, "failed", clean, runErr.Error())
+		s.finish(&req, run.ID, "failed", clean, runErr.Error())
 	} else {
-		s.finish(&req, "succeeded", clean, "")
+		s.finish(&req, run.ID, "succeeded", clean, "")
 	}
-	// When enabled and the run produced a structured verdict, publish the
-	// findings as GitHub inline comments (plus the verdict review). The marker
-	// is set only on full success so a partial failure can be re-triggered.
-	if req.Status == "succeeded" && s.cfg.PostInlineComments && req.Verdict != "" && req.CommentsPostedAt.IsZero() {
-		if posted, perr := s.PostPRInlineComments(req); perr != nil {
-			logf("post inline comments for %s: %v", req.ID, perr)
-		} else {
-			if posted > 0 {
-				logf("posted %d inline comment(s) for %s", posted, req.ID)
-			}
-			if err := s.store.SetCommentsPosted(req.ID, time.Now().UTC()); err != nil {
-				logf("mark comments posted for %s: %v", req.ID, err)
-			}
-		}
-	}
-	s.notifyReviewer(req, run.ID)
 }
 
 // openReviewLog opens a review's transcript log files. The primary file is
@@ -1662,7 +1632,7 @@ func openReviewLog(logDir, id, runID string) (*os.File, *os.File, error) {
 	return latest, runLog, nil
 }
 
-func (s *Service) finish(req *store.ReviewRequest, status, result, errText string) {
+func (s *Service) finish(req *store.ReviewRequest, runID, status, result, errText string) {
 	unlock, lockErr := s.syncLocks.Lock(context.Background(), req.ID)
 	if lockErr != nil {
 		logf("lock review completion %s: %v", req.ID, lockErr)
@@ -1674,10 +1644,6 @@ func (s *Service) finish(req *store.ReviewRequest, status, result, errText strin
 	req.ResultText = result
 	req.Error = errText
 	req.CompletedAt = time.Now().UTC()
-	runID := ""
-	if run, err := s.store.CurrentRun(req.ID); err == nil {
-		runID = run.ID
-	}
 	// Publish the review and run outcome in one transaction, preserving the
 	// structured result previously committed by the tool's callback.
 	applied, finishErr := s.store.CompleteReviewRun(*req, runID)
@@ -1692,9 +1658,22 @@ func (s *Service) finish(req *store.ReviewRequest, status, result, errText strin
 		event.Name, event.Error = "completion_failed", finishErr.Error()
 	}
 	event.Log()
+	if finishErr == nil {
+		s.publishAndNotify(*req, runID)
+	}
 }
 
 func (s *Service) FormatResult(req store.ReviewRequest) string {
+	var runs []store.ReviewRun
+	if s.store != nil && req.Verdict != "" {
+		if run, err := s.store.LatestRun(req.ID); err == nil {
+			runs = []store.ReviewRun{run}
+		}
+	}
+	return s.formatResult(req, s.ListFindings(req.ID), runs)
+}
+
+func (s *Service) formatResult(req store.ReviewRequest, findings []store.ReviewFinding, runs []store.ReviewRun) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "PR review %s status=%s\n%s\nrepo=%s#%d", req.ID, req.Status, req.PRURL, req.Repo, req.PRNumber)
 	fmt.Fprintf(&b, "\nworker=%s", s.WorkerDescription(req))
@@ -1729,13 +1708,12 @@ func (s *Service) FormatResult(req store.ReviewRequest) string {
 		if req.Summary != "" {
 			fmt.Fprintf(&b, "\nSummary: %s", FindingText(req.Summary, 1000))
 		}
-		fmt.Fprintf(&b, "\n\n%s\nDetails: /sat findings %s", FindingSummary(s.ListFindings(req.ID)), req.ID)
+		fmt.Fprintf(&b, "\n\n%s\nDetails: /sat findings %s", ResultFindingSummary(req, findings, runs), req.ID)
 		if s.cfg.LogDir != "" {
 			fmt.Fprintf(&b, "\n\nlog=%s", filepath.Join(s.cfg.LogDir, req.ID+".log"))
 		}
 		return b.String()
 	}
-	findings := s.ListFindings(req.ID)
 	if len(findings) > 0 {
 		fmt.Fprintf(&b, "\n\nPrevious findings (current run has no verdict):\n%s\nDetails: /sat findings %s", FindingSummary(findings), req.ID)
 	}
@@ -1876,10 +1854,9 @@ func (s *Service) PostPRInlineComments(req store.ReviewRequest) (int, error) {
 				errs = append(errs, err.Error())
 				continue
 			}
+			posted++
 			if err := s.store.SetFindingCommentID(f.ID, commentID); err != nil {
 				errs = append(errs, err.Error())
-			} else {
-				posted++
 			}
 			continue
 		}
@@ -1958,6 +1935,11 @@ func (s *Service) PostComments(id string) (int, error) {
 	if !s.cfg.Enabled {
 		return 0, errors.New("PR review is disabled")
 	}
+	unlock, err := s.syncLocks.Lock(context.Background(), id)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	req, err := s.store.GetReview(id)
 	if err != nil {
 		return 0, err
@@ -2147,13 +2129,42 @@ func (s *Service) clearNameFailure(openID string) {
 	delete(s.nameFailures, openID)
 }
 
-func (s *Service) notifyReviewer(req store.ReviewRequest, runIDs ...string) {
+// publishAndNotify runs under the completion lock, so a retry cannot switch rounds
+// between publication and the notification snapshot.
+func (s *Service) publishAndNotify(req store.ReviewRequest, runID string) {
+	var posted int
+	var postErr error
+	if req.Status == "succeeded" && s.cfg.PostInlineComments && req.Verdict != "" && req.CommentsPostedAt.IsZero() {
+		posted, postErr = s.PostPRInlineComments(req)
+		if posted > 0 {
+			logf("posted %d inline comment(s) for %s run %s", posted, req.ID, runID)
+		}
+		if postErr != nil {
+			logf("post inline comments for %s: %v", req.ID, postErr)
+		} else if err := s.store.SetCommentsPosted(req.ID, time.Now().UTC()); err != nil {
+			logf("mark comments posted for %s: %v", req.ID, err)
+		}
+	}
+	s.notifyReviewer(req, runID, posted, postErr)
+}
+
+func (s *Service) notifyReviewer(req store.ReviewRequest, runID string, posted int, postErr error) {
 	if err := s.resolveRequesterName(&req); err != nil {
 		logf("notifyReviewer: %v", err)
 	}
-	findings, _ := FormatFindingPage(req, s.ListFindings(req.ID), s.ListRuns(req.ID), 1)
+	findings := s.ListFindings(req.ID)
+	runs := s.ListRuns(req.ID)
+	page, _ := FormatFindingPage(req, findings, runs, 1)
+	result := s.formatResult(req, findings, runs)
+	publication := fmt.Sprintf("本轮自动新发 inline comment：%d 条", posted)
+	if postErr != nil {
+		publication += "（PR 发布未全部完成）"
+	}
+	if req.Status == "succeeded" && req.Verdict != "" {
+		result += "\n" + publication
+	}
 	// Send independently so one failed delivery does not suppress the other.
-	for i, text := range []string{s.FormatResult(req), findings} {
+	for i, text := range []string{result, page} {
 		var err error
 		switch {
 		case s.cfg.ReviewerOpenID != "":
@@ -2170,39 +2181,27 @@ func (s *Service) notifyReviewer(req store.ReviewRequest, runIDs ...string) {
 			}
 		}
 	}
-	s.notifyRequesterResult(req, runIDs...)
+	var counts *store.FindingCounts
+	if len(runs) > 0 && runs[len(runs)-1].ID == runID {
+		counts = runs[len(runs)-1].NewFindings
+	}
+	s.notifyRequesterResult(req, runID, counts, len(findings), publication)
 }
 
-// notifyRequesterResult DMs the requester a short summary once a review
-// succeeds with a structured verdict: the verdict, the finding count by
-// severity, and how many findings were already posted as inline comments on
-// the PR (per SATURNUS_REVIEW_POST_INLINE_COMMENTS). Deliberately minimal so
-// the full detail stays with the reviewer.
-func (s *Service) notifyRequesterResult(req store.ReviewRequest, runIDs ...string) {
+// notifyRequesterResult stores and sends the same completion snapshot.
+func (s *Service) notifyRequesterResult(req store.ReviewRequest, runID string, counts *store.FindingCounts, total int, publication string) {
 	if !s.cfg.NotifyRequester || req.RequesterOpenID == "" || req.Status != "succeeded" || req.Verdict == "" || !s.lark.Enabled() {
 		return
-	}
-	counts := map[string]int{}
-	total, posted := 0, 0
-	for _, f := range s.store.ListFindings(req.ID) {
-		counts[f.Severity]++
-		total++
-		if f.GithubCommentID != "" {
-			posted++
-		}
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "PR 评审完成：%s#%d\n%s\n", req.Repo, req.PRNumber, req.PRURL)
 	fmt.Fprintf(&b, "Verdict: %s\n", verdictLabel(req.Verdict))
-	fmt.Fprintf(&b, "Findings: %d 项 (P0: %d, P1: %d, P2: %d)\n", total, counts["P0"], counts["P1"], counts["P2"])
-	if posted > 0 {
-		fmt.Fprintf(&b, "已发布 %d 条 inline comment 到 PR\n", posted)
+	if counts == nil {
+		b.WriteString("本轮新增 findings：未知\n")
+	} else {
+		fmt.Fprintf(&b, "本轮新增 findings：%d 项（P0: %d, P1: %d, P2: %d）\n", counts.Total(), counts.P0, counts.P1, counts.P2)
 	}
-	fmt.Fprintf(&b, "review: %s", req.ID)
-	runID := ""
-	if len(runIDs) > 0 {
-		runID = runIDs[0]
-	}
+	fmt.Fprintf(&b, "%s\n历轮累计 findings：%d 项\nreview: %s", publication, total, req.ID)
 	n, saveErr := s.store.CreateRequesterNotification(store.ReviewRequesterNotification{ReviewID: req.ID, RunID: runID, RequesterOpenID: req.RequesterOpenID, Message: b.String()})
 	if saveErr != nil {
 		logf("record requester notification for %s: %v", req.ID, saveErr)

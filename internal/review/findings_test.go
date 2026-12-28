@@ -76,7 +76,7 @@ func TestNotifyReviewerSeparatesSummaryAndFindings(t *testing.T) {
 				req.Summary = strings.Repeat("评审概要", 1000)
 			}
 			req.ResultText = "REVIEW SUMMARY: full finding detail"
-			svc.notifyReviewer(req)
+			svc.notifyReviewer(req, "", 0, nil)
 			messages := fake.sent
 			if target == "chat" {
 				messages = fake.chatSent

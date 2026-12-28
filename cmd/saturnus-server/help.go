@@ -31,7 +31,7 @@ var satHelpModules = []satHelpModule{
 		{"/sat clean-sessions <review_id|all>", "clean an archived review with a merged PR, including previously completed cleanups; all queues only new jobs"},
 		{"/sat reset <review_id>", "reset the tool session and queue a fresh review context, even when the PR head is unchanged"},
 		{"/sat post <review_id>", "publish the review's findings as GitHub inline comments (plus the verdict review); for reviews whose findings were never posted"},
-		{"/sat refresh <review_id|all>", "sync PR/task state: archive merged/closed PRs, complete their task, append reviewer comments to the task"},
+		{"/sat refresh <review_id|all>", "sync PR and task state, archive merged/closed PRs and sync comments. Bulk refresh skips pending and running reviews"},
 		{"/sat act <review_id> <instruction>", "resume the review session to act on the PR (e.g. inline comments for selected issues, concrete code for an issue)"},
 		{"/sat threads <review_id>", "list all chat threads a review was requested in"},
 		{"/sat describe review <review_id>", "show review details with finding counts"},

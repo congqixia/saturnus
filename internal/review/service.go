@@ -774,42 +774,33 @@ type RefreshResult struct {
 	TaskUpdated   bool
 	TaskCompleted bool
 	NewReviews    int
+	Skipped       string
 	Error         string
 }
 
-// Refresh keeps sender authorization at the manual entry point.
-func (s *Service) Refresh(id string, message MessageContext) (store.ReviewRequest, RefreshResult, error) {
+func (s *Service) authorizeRefresh(message MessageContext) error {
 	if !s.cfg.Enabled {
-		return store.ReviewRequest{}, RefreshResult{}, errors.New("PR review is disabled")
+		return errors.New("PR review is disabled")
 	}
 	if !s.allowed(message.SenderOpenID) {
-		return store.ReviewRequest{}, RefreshResult{}, errors.New("sender not allowed to refresh a review")
+		return errors.New("sender not allowed to refresh a review")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	req, err := s.store.GetReview(id)
-	if err != nil {
-		return req, RefreshResult{}, err
-	}
-	info := ResolvePRInfo(ctx, s.cfg.GHCli, req.Repo, req.PRNumber)
-	return s.syncReview(ctx, id, info)
+	return nil
 }
 
-// RefreshAll refreshes every non-archived review and returns one result per
-// review. Errors are collected per review instead of aborting the sweep.
-func (s *Service) RefreshAll(ctx MessageContext) ([]store.ReviewRequest, []RefreshResult, error) {
-	reqs := s.store.ListReviews("", false)
-	out := make([]store.ReviewRequest, 0, len(reqs))
-	results := make([]RefreshResult, 0, len(reqs))
-	for _, req := range reqs {
-		updated, res, err := s.Refresh(req.ID, ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		out = append(out, updated)
-		results = append(results, res)
+func (s *Service) Refresh(id string, message MessageContext) (store.ReviewRequest, RefreshResult, error) {
+	if err := s.authorizeRefresh(message); err != nil {
+		return store.ReviewRequest{}, RefreshResult{}, err
 	}
-	return out, results, nil
+	return s.refreshOne(s.ctx, id, false)
+}
+
+// RefreshAll checks sender authorization even when the sweep has no work.
+func (s *Service) RefreshAll(message MessageContext) ([]store.ReviewRequest, []RefreshResult, error) {
+	if err := s.authorizeRefresh(message); err != nil {
+		return nil, nil, err
+	}
+	return s.refreshAll(s.ctx, false)
 }
 
 // FormatRefreshResult renders the outcome of a refresh for the command reply.
@@ -839,10 +830,19 @@ func (s *Service) FormatRefreshResult(req store.ReviewRequest, res RefreshResult
 // FormatRefreshAll renders the outcome of a refresh-all sweep.
 func (s *Service) FormatRefreshAll(reqs []store.ReviewRequest, results []RefreshResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Refreshed %d review(s):\n", len(reqs))
+	ok, skipped, failed := refreshCounts(results)
+	fmt.Fprintf(&b, "Refreshed %d review(s), skipped %d, failed %d:\n", ok, skipped, failed)
 	for i, req := range reqs {
 		res := results[i]
-		fmt.Fprintf(&b, "- %s (%s#%d) pr_state=%s status=%s", req.ID, req.Repo, req.PRNumber, res.PRState, req.Status)
+		fmt.Fprintf(&b, "- %s (%s#%d)", req.ID, req.Repo, req.PRNumber)
+		if res.Skipped != "" {
+			fmt.Fprintf(&b, " skipped (%s)\n", res.Skipped)
+			continue
+		}
+		if res.PRState != "" {
+			fmt.Fprintf(&b, " pr_state=%s", res.PRState)
+		}
+		fmt.Fprintf(&b, " status=%s", req.Status)
 		if res.Archived {
 			b.WriteString(" archived")
 		}

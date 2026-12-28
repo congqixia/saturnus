@@ -28,6 +28,7 @@ func ResolvePRInfo(ctx context.Context, ghCLI, repo string, num int) PRInfo {
 		return PRInfo{}
 	}
 	cmd := exec.CommandContext(ctx, ghCLI, "pr", "view", strconv.Itoa(num), "--repo", repo, "--json", "title,baseRefName,headRefOid,state")
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return PRInfo{}

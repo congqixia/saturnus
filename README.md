@@ -252,6 +252,7 @@ Environment variables:
 | `SATURNUS_REVIEW_TOOL` | opencode | review executable |
 | `SATURNUS_REVIEW_COMMAND_TEMPLATE` | see below | `text/template` for command args |
 | `SATURNUS_REVIEW_MAX_CONCURRENT` | 1 | worker count |
+| `SATURNUS_REVIEW_REFRESH_INTERVAL` | `10m` | delay between automatic review sweeps, `0` disables the review scheduler |
 | `SATURNUS_REVIEW_REPO_COLLISION_POLICY` | mutex | local executor policy: `mutex` or `worktree`; invalid values prevent startup |
 | `SATURNUS_REVIEW_LOCAL_FALLBACK` | 1 | set to `0` to keep reviews pending when remote workers are unavailable; repo mappings remain available to Tasks |
 | `SATURNUS_REVIEW_TIMEOUT` | 15m | per-review timeout |
@@ -747,6 +748,24 @@ review) re-syncs a review with its PR and Feishu task:
   This requires `gh` and the `task:task` write scope.
 - The PR's current head commit is recorded as `pr_head_commit` (separate from
   `head_commit`, the last reviewed head), so listings can flag stale results.
+
+Bulk refresh skips pending and running reviews and continues after individual
+failures. The reply counts refreshed, skipped and failed reviews. If a record
+changes during synchronization, the sweep skips it to preserve the newer state.
+Use `/sat refresh <review_id>` to check a specific archived PR for reopening.
+
+With Review enabled, the server runs a sweep at startup and waits
+`SATURNUS_REVIEW_REFRESH_INTERVAL` (default `10m`) after each sweep finishes.
+Invalid or negative durations prevent startup. Set the interval to `0` to
+disable this scheduler. Manual commands and Tasks synchronization remain available.
+Refresh never queues a new review.
+
+When automatic Tasks refresh is enabled, it handles PRs in its repository
+whitelist linked to an `open` or `in_progress` Saturnus task. The Review
+scheduler skips these PRs to avoid duplicate GitHub lookups. It still covers
+standalone reviews, reviews linked only to Feishu tasks, and reviews whose
+Saturnus tasks are all done or archived. Manual `/sat refresh all` covers
+both groups.
 
 Listings (`/sat reviews`, `/sat review <id>`, `/sat describe review`) compare
 the last reviewed head against the PR head recorded at refresh: when they

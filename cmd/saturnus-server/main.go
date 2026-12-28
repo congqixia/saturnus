@@ -80,6 +80,10 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	if err != nil {
 		return err
 	}
+	reviewInterval, err := strictDuration("SATURNUS_REVIEW_REFRESH_INTERVAL", 10*time.Minute, true)
+	if err != nil {
+		return err
+	}
 	taskCfg, err := tasksConfig(repos)
 	if err != nil {
 		return err
@@ -159,6 +163,8 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	go sched.Run(ctx)
 	stopRefresh := s.tasks.Start(ctx)
 	defer stopRefresh()
+	stopReviewRefresh := s.reviews.StartRefresh(ctx, reviewInterval, taskCfg.Enabled && taskCfg.RefreshInterval > 0)
+	defer stopReviewRefresh()
 	stopPRs := s.prs.Start(ctx)
 	defer stopPRs()
 	stopWorkerAlerts := s.workerAlerts.Start(ctx)

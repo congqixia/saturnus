@@ -95,3 +95,21 @@ func TestRunRejectsInvalidReviewCollisionPolicy(t *testing.T) {
 		t.Fatalf("store opened before policy validation: %v", err)
 	}
 }
+
+func TestRunRejectsInvalidReviewRefreshInterval(t *testing.T) {
+	t.Setenv("SATURNUS_REVIEW_REPOS", "")
+	t.Setenv("SATURNUS_REVIEW_REPOS_FILE", "")
+	for _, value := range []string{"-1m", "broken"} {
+		t.Setenv("SATURNUS_REVIEW_REFRESH_INTERVAL", value)
+		dbPath := filepath.Join(t.TempDir(), "saturnus.db")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := run(ctx, "127.0.0.1:0", dbPath, "")
+		if err == nil || !strings.Contains(err.Error(), "SATURNUS_REVIEW_REFRESH_INTERVAL") {
+			t.Fatalf("invalid interval %q was accepted: %v", value, err)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("store opened before interval validation: %v", err)
+		}
+	}
+}

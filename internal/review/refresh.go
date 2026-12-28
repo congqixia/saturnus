@@ -29,7 +29,7 @@ func (s *Service) SyncPR(ctx context.Context, repo string, num int, info PRInfo)
 	if err != nil {
 		return err
 	}
-	_, result, err := s.syncReview(ctx, req.ID, info)
+	_, result, err := s.syncReview(ctx, req, info)
 	if err != nil {
 		return err
 	}
@@ -39,7 +39,25 @@ func (s *Service) SyncPR(ctx context.Context, repo string, num int, info PRInfo)
 	return nil
 }
 
-func (s *Service) syncReview(ctx context.Context, id string, info PRInfo) (store.ReviewRequest, RefreshResult, error) {
+func (s *Service) refreshOne(parent context.Context, id string, activeOnly bool) (store.ReviewRequest, RefreshResult, error) {
+	ctx, cancel := context.WithTimeout(parent, time.Minute)
+	defer cancel()
+	req, err := s.store.GetReview(id)
+	if err != nil {
+		return req, RefreshResult{}, err
+	}
+	if req.Status == "pending" || req.Status == "reviewing" || (activeOnly && req.Status == "archived") {
+		return req, RefreshResult{}, ErrSyncDeferred
+	}
+	info := ResolvePRInfo(ctx, s.cfg.GHCli, req.Repo, req.PRNumber)
+	if err := ctx.Err(); err != nil {
+		return req, RefreshResult{}, err
+	}
+	return s.syncReview(ctx, req, info)
+}
+
+func (s *Service) syncReview(ctx context.Context, snapshot store.ReviewRequest, info PRInfo) (store.ReviewRequest, RefreshResult, error) {
+	id := snapshot.ID
 	result := RefreshResult{PRState: info.State}
 	unlock, err := s.syncLocks.Lock(ctx, id)
 	if err != nil {
@@ -50,7 +68,9 @@ func (s *Service) syncReview(ctx context.Context, id string, info PRInfo) (store
 	if err != nil {
 		return req, result, err
 	}
-	if req.Status == "pending" || req.Status == "reviewing" {
+	// The GitHub lookup runs outside the lock. Discard stale metadata if
+	// another refresh or a worker changed the record while it was in flight.
+	if req.Status == "pending" || req.Status == "reviewing" || !req.UpdatedAt.Equal(snapshot.UpdatedAt) {
 		return req, result, ErrSyncDeferred
 	}
 	if info.State != "OPEN" && info.State != "MERGED" && info.State != "CLOSED" {

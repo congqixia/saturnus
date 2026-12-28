@@ -53,6 +53,34 @@ func (s *Store) PatchTask(id string, title, status, description *string) (Task, 
 	return s.GetTask(id)
 }
 
+type ReviewRefreshCandidate struct {
+	ID, Repo, Status string
+	PRNumber         int
+	ActiveTask       bool
+}
+
+// ReviewRefreshCandidates avoids loading review transcripts for the whole scan.
+// Match by PR, since a task may not have taken its first review snapshot yet.
+func (s *Store) ReviewRefreshCandidates(ctx context.Context) ([]ReviewRefreshCandidate, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, repo, pr_number, status,
+ (repo, pr_number) IN (SELECT p.repo, p.pr_number FROM task_prs p
+ JOIN tasks t ON t.id=p.task_id WHERE t.status IN ('open','in_progress'))
+ FROM review_requests WHERE status!='archived' ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReviewRefreshCandidate
+	for rows.Next() {
+		var r ReviewRefreshCandidate
+		if err := rows.Scan(&r.ID, &r.Repo, &r.PRNumber, &r.Status, &r.ActiveTask); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // SaveReviewSync uses optimistic concurrency and only owns synchronization fields.
 // A retry/worker or another writer moving the record makes the caller defer.
 func (s *Store) SaveReviewSync(ctx context.Context, before, after ReviewRequest, prState string) (bool, error) {

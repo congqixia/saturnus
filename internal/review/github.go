@@ -21,23 +21,32 @@ type PRInfo struct {
 	HeadCommit string `json:"headRefOid"`
 	// State is the GitHub PR state: "OPEN", "CLOSED" or "MERGED".
 	State string `json:"state"`
+	// AuthorLogin is the GitHub login of the PR author. It is used to
+	// attribute the review's requester via the GitHub↔Feishu mapping.
+	AuthorLogin string `json:"-"`
 }
 
 func ResolvePRInfo(ctx context.Context, ghCLI, repo string, num int) PRInfo {
 	if ghCLI == "" {
 		return PRInfo{}
 	}
-	cmd := exec.CommandContext(ctx, ghCLI, "pr", "view", strconv.Itoa(num), "--repo", repo, "--json", "title,baseRefName,headRefOid,state")
+	cmd := exec.CommandContext(ctx, ghCLI, "pr", "view", strconv.Itoa(num), "--repo", repo, "--json", "title,baseRefName,headRefOid,state,author")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return PRInfo{}
 	}
-	var info PRInfo
+	var info struct {
+		PRInfo
+		Author struct {
+			Login string `json:"login"`
+		} `json:"author"`
+	}
 	if err := json.Unmarshal(out, &info); err != nil {
 		return PRInfo{}
 	}
-	return info
+	info.PRInfo.AuthorLogin = info.Author.Login
+	return info.PRInfo
 }
 
 // PRReview is one submitted GitHub review (APPROVED / CHANGES_REQUESTED /

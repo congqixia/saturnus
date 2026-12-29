@@ -508,8 +508,6 @@ func (s *Service) submit(ctx MessageContext, requireUser bool) (store.ReviewRequ
 	if err != nil {
 		return store.ReviewRequest{}, err
 	}
-	requesterOpenID := ctx.EffectiveRequesterOpenID()
-	requesterName := s.resolveNameFor(ctx, requesterOpenID)
 
 	existing, err := s.store.GetReviewByPR(pr.Repo, pr.PRNumber)
 	if err == nil {
@@ -540,6 +538,12 @@ func (s *Service) submit(ctx MessageContext, requireUser bool) (store.ReviewRequ
 		return s.retryFinished(&existing, ctx, reason)
 	}
 
+	// Resolve who owns the review: the PR author's GitHub login bound to a
+	// Feishu user takes priority over the command sender and any explicit
+	// @user attribution. When the mapping matches, the other sources are
+	// recorded as task followers, never as the review requester.
+	requesterOpenID, requesterName, followers, mapped := s.resolveRequesterForPR(ctx, pr.Repo, pr.PRNumber)
+
 	req := store.ReviewRequest{
 		ThreadID:        thread.ID,
 		Status:          "pending",
@@ -558,6 +562,11 @@ func (s *Service) submit(ctx MessageContext, requireUser bool) (store.ReviewRequ
 	}
 	if err := s.store.LinkReviewThread(req.ID, req.ThreadID); err != nil {
 		logf("link review thread %s: %v", req.ID, err)
+	}
+	if mapped && len(followers) > 0 {
+		if err := s.store.SetReviewFollowers(req.ID, followers); err != nil {
+			logf("set review followers %s: %v", req.ID, err)
+		}
 	}
 	s.maybeCreateTask(&req)
 	s.enqueue("review", req.ID)
@@ -733,8 +742,20 @@ func (s *Service) retryFinished(existing *store.ReviewRequest, ctx MessageContex
 	existing.CommentsPostedAt = time.Time{}
 	existing.RetryReason = reason
 	if isPlaceholderRequester(existing.RequesterOpenID) {
-		existing.RequesterOpenID = ctx.EffectiveRequesterOpenID()
-		existing.RequesterName = s.resolveNameFor(ctx, existing.RequesterOpenID)
+		// Prefer the PR author's Feishu user when the GitHub↔Feishu mapping
+		// matches; the sender (and any explicit attribution) follows the task.
+		if openID, name, followers, mapped := s.resolveRequesterForPR(ctx, existing.Repo, existing.PRNumber); mapped {
+			existing.RequesterOpenID = openID
+			existing.RequesterName = name
+			if len(followers) > 0 {
+				if err := s.store.AddReviewFollowers(existing.ID, followers); err != nil {
+					logf("add review followers %s: %v", existing.ID, err)
+				}
+			}
+		} else {
+			existing.RequesterOpenID = ctx.EffectiveRequesterOpenID()
+			existing.RequesterName = s.resolveNameFor(ctx, existing.RequesterOpenID)
+		}
 	}
 	existing.ChatID = ctx.ChatID
 	existing.MessageID = ctx.MessageID
@@ -912,6 +933,115 @@ func (s *Service) resolveNameFor(ctx MessageContext, openID string) string {
 		}
 	}
 	return ""
+}
+
+// resolveRequesterForPR attributes a review's requester. The PR author's GitHub
+// login is checked against the persistent GitHub↔Feishu mapping first: a match
+// makes the mapped Feishu user the requester (the PR owner) and downgrades the
+// other candidates — the command sender and any explicitly attributed @user —
+// to task followers. Without a match, or when the author cannot be resolved,
+// the explicit attribution (or the sender) is the requester and there are no
+// followers. mapped reports whether the mapping decided the requester, so
+// callers only persist followers in that case.
+func (s *Service) resolveRequesterForPR(ctx MessageContext, repo string, num int) (requesterOpenID, requesterName string, followers []store.ReviewFollower, mapped bool) {
+	if s.cfg.GHCli != "" && s.store.GithubUserLinkCount() > 0 {
+		author := s.prAuthorLogin(repo, num)
+		if author != "" {
+			if link, err := s.store.GetGithubUserLink(author); err == nil && link.LarkOpenID != "" {
+				name := link.LarkName
+				if name == "" && s.lark.Enabled() {
+					if n, err := s.lark.GetUserName(link.LarkOpenID); err == nil {
+						name = n
+					}
+				}
+				followers = s.followerCandidates(ctx)
+				filtered := followers[:0]
+				for _, f := range followers {
+					if f.OpenID != link.LarkOpenID {
+						filtered = append(filtered, f)
+					}
+				}
+				return link.LarkOpenID, name, filtered, true
+			}
+		}
+	}
+	return ctx.EffectiveRequesterOpenID(), s.resolveNameFor(ctx, ctx.EffectiveRequesterOpenID()), nil, false
+}
+
+// prAuthorLogin resolves the GitHub login of a PR's author via gh. Empty on
+// failure; requester attribution falls back to the sender.
+func (s *Service) prAuthorLogin(repo string, num int) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return ResolvePRInfo(ctx, s.cfg.GHCli, repo, num).AuthorLogin
+}
+
+// followerCandidates lists the Feishu users who are interested in a review but
+// are not its owner when the requester comes from the GitHub↔Feishu mapping:
+// the explicitly attributed user (from "/sat review <pr-url> @user") and the
+// message sender. They follow the created task; they never become the review
+// requester. The caller removes the resolved requester before persisting.
+func (s *Service) followerCandidates(ctx MessageContext) []store.ReviewFollower {
+	seen := map[string]bool{}
+	var out []store.ReviewFollower
+	add := func(openID, name string) {
+		if openID == "" || seen[openID] {
+			return
+		}
+		seen[openID] = true
+		if name == "" && s.lark.Enabled() {
+			if n, err := s.lark.GetUserName(openID); err == nil {
+				name = n
+			}
+		}
+		out = append(out, store.ReviewFollower{OpenID: openID, Name: name})
+	}
+	// The explicit attribution (mention or ou_xxx) names the person the admin
+	// wanted to involve; when the mapping owns the requester they follow.
+	add(ctx.RequesterOpenID, ctx.MentionNames[ctx.RequesterOpenID])
+	// The sender pasted the PR link and is otherwise the default requester.
+	add(ctx.SenderOpenID, ctx.SenderName)
+	return out
+}
+
+// BindGithubUser binds a GitHub login to a Feishu user so reviews of PRs
+// authored by that GitHub user are attributed to the Feishu user. The Feishu
+// display name is resolved from the contact API when not provided.
+func (s *Service) BindGithubUser(githubID, larkOpenID, larkName, boundBy string) (store.GithubUserLink, error) {
+	githubID = normalizeGithubID(githubID)
+	if githubID == "" {
+		return store.GithubUserLink{}, errors.New("empty github id")
+	}
+	if larkOpenID == "" {
+		return store.GithubUserLink{}, errors.New("empty lark open_id")
+	}
+	if larkName == "" && s.lark.Enabled() {
+		if n, err := s.lark.GetUserName(larkOpenID); err == nil {
+			larkName = n
+		}
+	}
+	return s.store.BindGithubUserLink(store.GithubUserLink{
+		GithubID:   githubID,
+		LarkOpenID: larkOpenID,
+		LarkName:   larkName,
+		BoundBy:    boundBy,
+	})
+}
+
+// UnbindGithubUser removes the GitHub↔Feishu mapping for a GitHub login.
+func (s *Service) UnbindGithubUser(githubID string) error {
+	return s.store.DeleteGithubUserLink(normalizeGithubID(githubID))
+}
+
+// ListGithubUserLinks returns every GitHub↔Feishu mapping.
+func (s *Service) ListGithubUserLinks() []store.GithubUserLink {
+	return s.store.ListGithubUserLinks()
+}
+
+// normalizeGithubID canonicalizes a GitHub login for the mapping table: lower
+// case, no whitespace, no leading "@".
+func normalizeGithubID(id string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(id), "@"))
 }
 
 func (s *Service) maybeCreateTask(req *store.ReviewRequest) {
@@ -1360,13 +1490,31 @@ func (s *Service) createTask(req store.ReviewRequest) (lark.Task, error) {
 	if requester == "" {
 		requester = req.RequesterOpenID
 	}
+	followers := s.store.ListReviewFollowers(req.ID)
+	followerIDs := make([]string, 0, len(followers))
+	for _, f := range followers {
+		followerIDs = append(followerIDs, f.OpenID)
+	}
+	description := fmt.Sprintf("PR review request %s\n%s\nrequester=%s", req.ID, req.PRURL, requester)
+	if len(followers) > 0 {
+		names := make([]string, 0, len(followers))
+		for _, f := range followers {
+			name := f.Name
+			if name == "" {
+				name = f.OpenID
+			}
+			names = append(names, name)
+		}
+		description += "\nfollowers=" + strings.Join(names, ", ")
+	}
 	task, err := s.lark.CreateTask(lark.CreateTaskInput{
-		Summary:       fmt.Sprintf("Review PR %s#%d", req.Repo, req.PRNumber),
-		Description:   fmt.Sprintf("PR review request %s\n%s\nrequester=%s", req.ID, req.PRURL, requester),
-		Due:           time.Now().Add(time.Duration(s.cfg.TaskDueHours) * time.Hour),
-		MemberOpenIDs: members,
-		SourceTitle:   "Saturnus PR Review",
-		SourceURL:     req.PRURL,
+		Summary:         fmt.Sprintf("Review PR %s#%d", req.Repo, req.PRNumber),
+		Description:     description,
+		Due:             time.Now().Add(time.Duration(s.cfg.TaskDueHours) * time.Hour),
+		MemberOpenIDs:   members,
+		FollowerOpenIDs: followerIDs,
+		SourceTitle:     "Saturnus PR Review",
+		SourceURL:       req.PRURL,
 	})
 	if err != nil || task.GUID == "" {
 		return task, err

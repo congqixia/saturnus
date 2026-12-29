@@ -1595,3 +1595,166 @@ func TestTasksRefreshConfig(t *testing.T) {
 		}
 	}
 }
+
+// newGithubCommandServer builds a server whose review service can persist
+// GitHub↔Feishu mappings, with a lark client that resolves names.
+func newGithubCommandServer(t *testing.T) (*server, *store.Store) {
+	t.Helper()
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	svc := review.New(st, &fakeLarkName{name: "Wang"}, review.Config{Enabled: true})
+	return &server{store: st, lark: lark.New(lark.Config{}), reviews: svc, botOpenID: "ou_bot"}, st
+}
+
+func TestGithubCommandBindByMention(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+
+	msg := review.MessageContext{
+		SenderOpenID: "ou_admin",
+		Mentions:     []string{"ou_bot", "ou_zhang"},
+		MentionNames: map[string]string{"ou_zhang": "张三"},
+	}
+	reply := srv.githubReply([]string{"/sat", "github", "bind", "octo"}, "", msg)
+	for _, want := range []string{"Bound github user octo", "张三", "ou_zhang"} {
+		if !strings.Contains(reply.text, want) {
+			t.Fatalf("bind reply missing %q: %q", want, reply.text)
+		}
+	}
+	links := srv.reviews.ListGithubUserLinks()
+	if len(links) != 1 || links[0].GithubID != "octo" || links[0].LarkOpenID != "ou_zhang" {
+		t.Fatalf("mapping not persisted: %#v", links)
+	}
+}
+
+func TestGithubCommandBindByOpenID(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+
+	// No mention: the trailing ou_xxx argument names the Feishu user, and the
+	// display name is resolved from the contact API (fake -> "Wang").
+	msg := review.MessageContext{SenderOpenID: "ou_admin"}
+	reply := srv.githubReply([]string{"/sat", "github", "bind", "octo", "ou_wang"}, "", msg)
+	for _, want := range []string{"Bound github user octo", "Wang", "ou_wang"} {
+		if !strings.Contains(reply.text, want) {
+			t.Fatalf("bind-by-open_id reply missing %q: %q", want, reply.text)
+		}
+	}
+	links := srv.reviews.ListGithubUserLinks()
+	if len(links) != 1 || links[0].LarkOpenID != "ou_wang" || links[0].LarkName != "Wang" {
+		t.Fatalf("mapping not persisted with resolved name: %#v", links)
+	}
+}
+
+func TestGithubCommandBindNoUser(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+	reply := srv.githubReply([]string{"/sat", "github", "bind", "octo"}, "", review.MessageContext{SenderOpenID: "ou_admin"})
+	if !strings.Contains(reply.text, "No user specified") {
+		t.Fatalf("unexpected reply: %q", reply.text)
+	}
+	if len(srv.reviews.ListGithubUserLinks()) != 0 {
+		t.Fatal("expected no mapping created without a user")
+	}
+}
+
+func TestGithubCommandList(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+	for _, link := range []struct{ github, open string }{
+		{"octo", "ou_octo"},
+		{"dev", "ou_dev"},
+	} {
+		if _, err := srv.reviews.BindGithubUser(link.github, link.open, "", "ou_admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply := srv.githubReply([]string{"/sat", "github", "list"}, "", review.MessageContext{})
+	for _, want := range []string{"octo", "dev", "ou_octo", "ou_dev"} {
+		if !strings.Contains(reply.text, want) {
+			t.Fatalf("list reply missing %q: %q", want, reply.text)
+		}
+	}
+	if reply.table == nil || len(reply.table.Rows) != 2 {
+		t.Fatalf("expected a 2-row mapping card, got %#v", reply.table)
+	}
+}
+
+func TestGithubCommandListEmpty(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+	reply := srv.githubReply([]string{"/sat", "github", "list"}, "", review.MessageContext{})
+	if !strings.Contains(reply.text, "No github → feishu mappings") {
+		t.Fatalf("unexpected empty-list reply: %q", reply.text)
+	}
+}
+
+func TestGithubCommandUnbind(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+	if _, err := srv.reviews.BindGithubUser("octo", "ou_octo", "Octo", "ou_admin"); err != nil {
+		t.Fatal(err)
+	}
+	reply := srv.githubReply([]string{"/sat", "github", "unbind", "octo"}, "", review.MessageContext{})
+	if !strings.Contains(reply.text, "Unbound github user octo") {
+		t.Fatalf("unexpected unbind reply: %q", reply.text)
+	}
+	if len(srv.reviews.ListGithubUserLinks()) != 0 {
+		t.Fatal("expected mapping removed after unbind")
+	}
+}
+
+func TestGithubCommandUnbindMissing(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+	reply := srv.githubReply([]string{"/sat", "github", "unbind", "missing"}, "", review.MessageContext{})
+	if !strings.Contains(reply.text, "No mapping for github user missing") {
+		t.Fatalf("unexpected reply: %q", reply.text)
+	}
+}
+
+func TestGithubCommandUsage(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+	for _, fields := range [][]string{
+		{"/sat", "github"},
+		{"/sat", "github", "frob"},
+	} {
+		if reply := srv.githubReply(fields, "", review.MessageContext{}); !strings.Contains(reply.text, "Usage: /sat github bind") {
+			t.Fatalf("fields %v -> unexpected reply: %q", fields, reply.text)
+		}
+	}
+	if reply := srv.githubReply([]string{"/sat", "github", "bind"}, "", review.MessageContext{}); !strings.Contains(reply.text, "Usage: /sat github bind <github_id>") {
+		t.Fatalf("unexpected bind usage reply: %q", reply.text)
+	}
+}
+
+func TestGithubLinksAPI(t *testing.T) {
+	srv, _ := newGithubCommandServer(t)
+
+	// PUT binds a mapping by path github_id.
+	put := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"lark_open_id":"ou_octo","lark_name":"Octo"}`))
+	put.SetPathValue("github_id", "octo")
+	recorder := httptest.NewRecorder()
+	srv.bindGithubUserLink(recorder, put)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "ou_octo") {
+		t.Fatalf("bind: %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	// GET lists the mappings.
+	get := httptest.NewRequest(http.MethodGet, "/", nil)
+	recorder = httptest.NewRecorder()
+	srv.listGithubUserLinks(recorder, get)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "octo") {
+		t.Fatalf("list: %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	// DELETE removes it; a second delete is a 404.
+	del := httptest.NewRequest(http.MethodDelete, "/", nil)
+	del.SetPathValue("github_id", "octo")
+	recorder = httptest.NewRecorder()
+	srv.unbindGithubUserLink(recorder, del)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("unbind: %d %s", recorder.Code, recorder.Body.String())
+	}
+	recorder = httptest.NewRecorder()
+	srv.unbindGithubUserLink(recorder, del)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("unbind missing: %d %s", recorder.Code, recorder.Body.String())
+	}
+}

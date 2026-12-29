@@ -112,13 +112,20 @@ func (c *Client) ReplyMessage(messageID, text string) error {
 }
 
 type CreateTaskInput struct {
-	ClientToken   string
-	Summary       string
-	Description   string
-	Due           time.Time
+	ClientToken string
+	Summary     string
+	Description string
+	Due         time.Time
+	// MemberOpenIDs are the task assignees (role "assignee" in task v2).
 	MemberOpenIDs []string
-	SourceTitle   string
-	SourceURL     string
+	// FollowerOpenIDs are task followers (role "follower" in task v2): users
+	// who track the task without owning it. They never replace assignees; the
+	// requester of a review is always an assignee, other interested parties
+	// (e.g. the person who pasted the PR link when the requester was resolved
+	// from the GitHub↔Feishu mapping) follow the task.
+	FollowerOpenIDs []string
+	SourceTitle     string
+	SourceURL       string
 }
 
 func (c *Client) CreateTask(input CreateTaskInput) (Task, error) {
@@ -130,11 +137,20 @@ func (c *Client) CreateTask(input CreateTaskInput) (Task, error) {
 		return Task{}, err
 	}
 	members := []map[string]any{}
+	seen := map[string]bool{}
 	for _, id := range input.MemberOpenIDs {
-		if id == "" {
+		if id == "" || seen[id] {
 			continue
 		}
+		seen[id] = true
 		members = append(members, map[string]any{"id": id, "type": "user", "role": "assignee"})
+	}
+	for _, id := range input.FollowerOpenIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		members = append(members, map[string]any{"id": id, "type": "user", "role": "follower"})
 	}
 	payload := map[string]any{
 		"summary":     input.Summary,

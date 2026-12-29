@@ -41,6 +41,11 @@ var satHelpModules = []satHelpModule{
 		{"/sat reply <review_id> <message>", "reviewer replies to the requester"},
 		{"/sat requester <review_id> @user|ou_xxx", "update a review's requester (mention the user, or pass an open_id)"},
 	}},
+	{name: "github", title: "GitHub 映射", color: "blue", description: "将 GitHub 账号绑定到飞书用户，评审按 PR 作者自动归属请求人", commands: []satHelpCommand{
+		{"/sat github bind <github_id> @user|ou_xxx", "bind a GitHub login to a Feishu user; reviews of that author's PRs are attributed to them"},
+		{"/sat github unbind <github_id>", "remove a GitHub → Feishu mapping"},
+		{"/sat github list", "list all GitHub → Feishu mappings"},
+	}},
 	{name: "pr", title: "PR 与 CI", color: "green", description: "跟踪 PR，查看 CI 检查结果", commands: []satHelpCommand{
 		{"/sat prs [refresh|all]", "list tracked PRs with CI and bypass counts; refresh discovers and polls all whitelisted PRs"},
 		{"/sat pr <pr-url|owner/repo#number|pr_id>", "track/refresh a PR and show CI check details, including bypass policy"},

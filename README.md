@@ -144,6 +144,9 @@ Supported text commands:
 - `/sat whois <name|email|mobile>` — resolve a user to open_id via the contact API
 - `/sat reply <review_id> <message>` — reviewer replies to the requester via DM
 - `/sat requester <review_id> @user|ou_xxx` — update an existing review's requester (mention the user, or pass an open_id); archived reviews are rejected
+- `/sat github bind <github_id> @user|ou_xxx` — bind a GitHub login to a Feishu user so reviews of that author's PRs are attributed to them (the mapping is stored in the DB; pass the open_id when the user can't be @mentioned)
+- `/sat github unbind <github_id>` — remove a GitHub↔Feishu mapping
+- `/sat github list` — show every GitHub↔Feishu mapping
 - `/sat tasks` — list feature tasks (archived tasks are hidden); linked task IDs open their Feishu tasks
 - `/sat tasks all|archived` — list tasks including archived, or only archived
 - `/sat task <task_id> [page]` — show task details; paginate related items
@@ -721,6 +724,32 @@ they must not be reinterpreted.
 To reassign the requester of an existing review (e.g. after a mistake), use
 `/sat requester <review_id> @user` (or pass the open_id directly). This updates
 the stored requester and its display name; archived reviews are rejected.
+
+### GitHub↔Feishu mapping
+
+A persistent mapping (the `github_user_links` table) binds a GitHub login to
+the Feishu user who owns it, so a review's requester can be attributed
+automatically from the PR author instead of whoever pasted the PR link into
+chat. Maintain it with `/sat github bind|unbind|list` (admin-gated) or the REST
+endpoints `GET /api/github-links`, `PUT /api/github-links/{github_id}` and
+`DELETE /api/github-links/{github_id}`.
+
+When a review is submitted for a PR whose author has a mapping, the mapped
+Feishu user becomes the review's requester (the PR owner), and every other
+candidate — the command sender and any explicit `@user` attribution — is
+recorded as a task follower (`review_followers` table), never as the review
+requester. The requester resolution order is:
+
+1. PR author's GitHub login via the mapping (when a mapping exists and `gh` is
+   configured);
+2. explicit attribution (`/sat review <pr-url> @user`);
+3. the message sender.
+
+Followers follow the created Feishu task and are shown in its description;
+without a mapping match the sender (or explicit attribution) stays the
+requester and no followers are recorded. The GitHub login is normalized
+(lower-cased, `@`-stripped) and the Feishu display name is resolved from the
+contact API at bind time when not supplied.
 
 Every thread a review is requested in is recorded in a `review_thread_links`
 table (deduped per review+thread), so a review re-requested or retried from

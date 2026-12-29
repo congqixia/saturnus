@@ -704,6 +704,23 @@ func (s *Store) migrate(ctx context.Context) error {
 			request_json TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL DEFAULT '',
 			last_error TEXT NOT NULL DEFAULT '', synced_at TEXT NOT NULL DEFAULT ''
 		)`,
+		`CREATE TABLE IF NOT EXISTS github_user_links (
+			github_id TEXT PRIMARY KEY,
+			lark_open_id TEXT NOT NULL,
+			lark_name TEXT NOT NULL DEFAULT '',
+			bound_by TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_github_user_links_lark ON github_user_links(lark_open_id)`,
+		`CREATE TABLE IF NOT EXISTS review_followers (
+			review_id TEXT NOT NULL REFERENCES review_requests(id) ON DELETE CASCADE,
+			open_id TEXT NOT NULL,
+			name TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (review_id, open_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_review_followers_review ON review_followers(review_id, created_at)`,
 	}
 	statements = append(statements, pullRequestSchema...)
 	statements = append(statements, reportSchema...)

@@ -192,6 +192,9 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	mux.HandleFunc("POST /api/reviews", s.createReview)
 	mux.HandleFunc("POST /api/reviews/{review_id}/result", s.submitReviewResult)
 	mux.HandleFunc("POST /api/reviews/{review_id}/post-comments", s.postReviewComments)
+	mux.HandleFunc("GET /api/github-links", s.listGithubUserLinks)
+	mux.HandleFunc("PUT /api/github-links/{github_id}", s.bindGithubUserLink)
+	mux.HandleFunc("DELETE /api/github-links/{github_id}", s.unbindGithubUserLink)
 	mux.HandleFunc("GET /api/prs", s.listPRs)
 	mux.HandleFunc("GET /api/prs/{pr_id}", s.getPR)
 	mux.HandleFunc("POST /api/prs", s.trackPR)
@@ -629,6 +632,50 @@ func (s *server) createReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"review": created})
+}
+
+func (s *server) listGithubUserLinks(w http.ResponseWriter, r *http.Request) {
+	if s.reviews == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("review service is disabled"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"github_links": s.reviews.ListGithubUserLinks()})
+}
+
+func (s *server) bindGithubUserLink(w http.ResponseWriter, r *http.Request) {
+	if s.reviews == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("review service is disabled"))
+		return
+	}
+	var req struct {
+		LarkOpenID string `json:"lark_open_id"`
+		LarkName   string `json:"lark_name"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	link, err := s.reviews.BindGithubUser(r.PathValue("github_id"), req.LarkOpenID, req.LarkName, "api")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"github_link": link})
+}
+
+func (s *server) unbindGithubUserLink(w http.ResponseWriter, r *http.Request) {
+	if s.reviews == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("review service is disabled"))
+		return
+	}
+	if err := s.reviews.UnbindGithubUser(r.PathValue("github_id")); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeStoreError(w, err)
+			return
+		}
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *server) listTasks(w http.ResponseWriter, r *http.Request) {
@@ -1077,6 +1124,99 @@ func (s *server) requesterReply(fields []string, msg review.MessageContext) botR
 		return botReply{text: "Failed to update requester: " + err.Error()}
 	}
 	return botReply{text: fmt.Sprintf("Review %s requester updated to %s (%s)", req.ID, req.RequesterName, req.RequesterOpenID)}
+}
+
+// githubReply handles /sat github bind|unbind|list, the persistent
+// GitHub-login → Feishu-user mapping used to attribute a review's requester to
+// the PR author. Binding a GitHub login means future reviews of that author's
+// PRs are attributed to the bound Feishu user; the command sender and any
+// @mention become task followers instead.
+func (s *server) githubReply(fields []string, text string, msg review.MessageContext) botReply {
+	if len(fields) < 3 {
+		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx, /sat github unbind <github_id>, or /sat github list"}
+	}
+	switch fields[2] {
+	case "bind":
+		return s.githubBindReply(fields, msg)
+	case "unbind":
+		return s.githubUnbindReply(fields, msg)
+	case "list":
+		return s.githubListReply()
+	default:
+		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx, /sat github unbind <github_id>, or /sat github list"}
+	}
+}
+
+// githubBindReply handles /sat github bind <github_id> @user|ou_xxx.
+func (s *server) githubBindReply(fields []string, msg review.MessageContext) botReply {
+	if len(fields) < 4 {
+		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx (mention the user, or pass an open_id)"}
+	}
+	githubID := fields[3]
+	openID, name := s.mentionedUser(msg)
+	if openID == "" && len(fields) >= 5 && strings.HasPrefix(fields[4], "ou_") {
+		openID, name = fields[4], ""
+	}
+	if openID == "" {
+		return botReply{text: "No user specified: mention the user in the command, or pass an open_id (/sat github bind " + githubID + " ou_xxx)."}
+	}
+	link, err := s.reviews.BindGithubUser(githubID, openID, name, msg.SenderOpenID)
+	if err != nil {
+		return botReply{text: "Failed to bind github user: " + err.Error()}
+	}
+	display := link.LarkName
+	if display == "" {
+		display = link.LarkOpenID
+	}
+	return botReply{text: fmt.Sprintf("Bound github user %s -> %s (%s). Reviews of PRs authored by %s will be attributed to them.", link.GithubID, display, link.LarkOpenID, link.GithubID)}
+}
+
+// githubUnbindReply handles /sat github unbind <github_id>.
+func (s *server) githubUnbindReply(fields []string, msg review.MessageContext) botReply {
+	if len(fields) < 4 {
+		return botReply{text: "Usage: /sat github unbind <github_id>"}
+	}
+	if err := s.reviews.UnbindGithubUser(fields[3]); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return botReply{text: "No mapping for github user " + fields[3] + "."}
+		}
+		return botReply{text: "Failed to unbind github user: " + err.Error()}
+	}
+	return botReply{text: "Unbound github user " + fields[3] + "."}
+}
+
+// githubListReply handles /sat github list.
+func (s *server) githubListReply() botReply {
+	links := s.reviews.ListGithubUserLinks()
+	if len(links) == 0 {
+		return botReply{text: "No github → feishu mappings. Use /sat github bind <github_id> @user|ou_xxx to add one."}
+	}
+	var b strings.Builder
+	rows := make([]map[string]any, 0, len(links))
+	for _, link := range links {
+		name := link.LarkName
+		if name == "" {
+			name = link.LarkOpenID
+		}
+		fmt.Fprintf(&b, "%s -> %s (%s)\n", link.GithubID, name, link.LarkOpenID)
+		rows = append(rows, map[string]any{
+			"githubID":   link.GithubID,
+			"larkName":   name,
+			"larkOpenID": link.LarkOpenID,
+		})
+	}
+	return botReply{
+		text: strings.TrimSuffix(b.String(), "\n"),
+		table: &lark.TableCard{
+			Title: "GitHub → Feishu mappings",
+			Columns: []lark.TableColumn{
+				{Name: "githubID", Display: "GitHub", DataType: lark.ColumnText, Width: "30%"},
+				{Name: "larkName", Display: "Feishu", DataType: lark.ColumnText, Width: "40%"},
+				{Name: "larkOpenID", Display: "Open ID", DataType: lark.ColumnText, Width: "30%"},
+			},
+			Rows: rows,
+		},
+	}
 }
 
 // resolveBotOpenID determines the bot's own open_id, used to detect direct
@@ -2841,6 +2981,8 @@ func (s *server) handleBotCommand(text string, msg review.MessageContext) botRep
 		return botReply{text: "Replied to requester for " + fields[2]}
 	case "requester":
 		return s.requesterReply(fields, msg)
+	case "github":
+		return s.githubReply(fields, text, msg)
 	case "cluster-actions":
 		if len(fields) < 3 {
 			return botReply{text: "Usage: /sat cluster-actions <instance_id> [hours]"}

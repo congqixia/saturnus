@@ -43,6 +43,8 @@ var satHelpModules = []satHelpModule{
 	}},
 	{name: "github", title: "GitHub 映射", color: "blue", description: "将 GitHub 账号绑定到飞书用户，评审按 PR 作者自动归属请求人", commands: []satHelpCommand{
 		{"/sat github bind <github_id> @user|ou_xxx", "bind a GitHub login to a Feishu user; reviews of that author's PRs are attributed to them"},
+		{"/sat github bind @user|ou_xxx", "bind using the login read from the user's Feishu contact (Github ID custom field)"},
+		{"/sat github sync", "scan all contact users and bind everyone with a Github ID value"},
 		{"/sat github unbind <github_id>", "remove a GitHub → Feishu mapping"},
 		{"/sat github list", "list all GitHub → Feishu mappings"},
 	}},

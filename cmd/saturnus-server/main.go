@@ -195,6 +195,7 @@ func run(ctx context.Context, addr, data, staticDir string) (err error) {
 	mux.HandleFunc("GET /api/github-links", s.listGithubUserLinks)
 	mux.HandleFunc("PUT /api/github-links/{github_id}", s.bindGithubUserLink)
 	mux.HandleFunc("DELETE /api/github-links/{github_id}", s.unbindGithubUserLink)
+	mux.HandleFunc("POST /api/github-links/sync", s.syncGithubUserLinks)
 	mux.HandleFunc("GET /api/prs", s.listPRs)
 	mux.HandleFunc("GET /api/prs/{pr_id}", s.getPR)
 	mux.HandleFunc("POST /api/prs", s.trackPR)
@@ -678,6 +679,22 @@ func (s *server) unbindGithubUserLink(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// syncGithubUserLinks handles POST /api/github-links/sync, which scans every
+// contact user visible to the app and binds those whose GitHub custom field
+// holds a login.
+func (s *server) syncGithubUserLinks(w http.ResponseWriter, r *http.Request) {
+	if s.reviews == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("review service is disabled"))
+		return
+	}
+	bound, skipped, err := s.reviews.SyncGithubUserLinks("api")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bound": bound, "skipped": skipped})
+}
+
 func (s *server) listTasks(w http.ResponseWriter, r *http.Request) {
 	includeArchived := r.URL.Query().Get("archived") == "1" || r.URL.Query().Get("archived") == "true"
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.tasks.List(r.URL.Query().Get("status"), includeArchived)})
@@ -1126,38 +1143,58 @@ func (s *server) requesterReply(fields []string, msg review.MessageContext) botR
 	return botReply{text: fmt.Sprintf("Review %s requester updated to %s (%s)", req.ID, req.RequesterName, req.RequesterOpenID)}
 }
 
-// githubReply handles /sat github bind|unbind|list, the persistent
+// githubReply handles /sat github bind|unbind|list|sync, the persistent
 // GitHub-login → Feishu-user mapping used to attribute a review's requester to
 // the PR author. Binding a GitHub login means future reviews of that author's
 // PRs are attributed to the bound Feishu user; the command sender and any
 // @mention become task followers instead.
 func (s *server) githubReply(fields []string, text string, msg review.MessageContext) botReply {
 	if len(fields) < 3 {
-		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx, /sat github unbind <github_id>, or /sat github list"}
+		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx, /sat github bind @user|ou_xxx, /sat github sync, /sat github unbind <github_id>, or /sat github list"}
 	}
 	switch fields[2] {
 	case "bind":
 		return s.githubBindReply(fields, msg)
+	case "sync":
+		return s.githubSyncReply()
 	case "unbind":
 		return s.githubUnbindReply(fields, msg)
 	case "list":
 		return s.githubListReply()
 	default:
-		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx, /sat github unbind <github_id>, or /sat github list"}
+		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx, /sat github bind @user|ou_xxx, /sat github sync, /sat github unbind <github_id>, or /sat github list"}
 	}
 }
 
-// githubBindReply handles /sat github bind <github_id> @user|ou_xxx.
+// githubBindReply handles /sat github bind, in two forms:
+//
+//	/sat github bind <github_id> @user|ou_xxx   explicit mapping
+//	/sat github bind @user|ou_xxx               auto-fetch the login from the
+//	                                             user's Feishu contact record
+//	                                             (needs SATURNUS_REVIEW_GITHUB_FIELD)
 func (s *server) githubBindReply(fields []string, msg review.MessageContext) botReply {
 	if len(fields) < 4 {
-		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx (mention the user, or pass an open_id)"}
+		return botReply{text: "Usage: /sat github bind <github_id> @user|ou_xxx, or /sat github bind @user|ou_xxx to read the login from Feishu"}
 	}
 	githubID := fields[3]
 	openID, name := s.mentionedUser(msg)
-	if openID == "" && len(fields) >= 5 && strings.HasPrefix(fields[4], "ou_") {
+	if strings.HasPrefix(githubID, "ou_") {
+		// Bind-by-user via open_id: fields[3] names the Feishu user and there
+		// is no explicit github_id; the login is auto-fetched from the contact
+		// record.
+		openID, name = githubID, ""
+		githubID = ""
+	} else if strings.HasPrefix(githubID, "@") {
+		// Bind-by-user via mention: "@name" is the mention placeholder in the
+		// text; the open_id comes from the message's mention list.
+		githubID = ""
+	} else if openID == "" && len(fields) >= 5 && strings.HasPrefix(fields[4], "ou_") {
 		openID, name = fields[4], ""
 	}
 	if openID == "" {
+		if githubID == "" {
+			return botReply{text: "No user specified: mention the user in the command, or pass an open_id (/sat github bind ou_xxx)."}
+		}
 		return botReply{text: "No user specified: mention the user in the command, or pass an open_id (/sat github bind " + githubID + " ou_xxx)."}
 	}
 	link, err := s.reviews.BindGithubUser(githubID, openID, name, msg.SenderOpenID)
@@ -1169,6 +1206,19 @@ func (s *server) githubBindReply(fields []string, msg review.MessageContext) bot
 		display = link.LarkOpenID
 	}
 	return botReply{text: fmt.Sprintf("Bound github user %s -> %s (%s). Reviews of PRs authored by %s will be attributed to them.", link.GithubID, display, link.LarkOpenID, link.GithubID)}
+}
+
+// githubSyncReply handles /sat github sync, which scans every contact user
+// visible to the app and binds those whose GitHub custom field holds a login.
+func (s *server) githubSyncReply() botReply {
+	if s.reviews == nil {
+		return botReply{text: "Review service is disabled."}
+	}
+	bound, skipped, err := s.reviews.SyncGithubUserLinks("sync")
+	if err != nil {
+		return botReply{text: "Failed to sync github users: " + err.Error()}
+	}
+	return botReply{text: fmt.Sprintf("Synced github users from Feishu: %d bound, %d skipped (no login on the custom field).", bound, skipped)}
 }
 
 // githubUnbindReply handles /sat github unbind <github_id>.
@@ -3084,6 +3134,7 @@ func reviewConfig(repos map[string]string) review.Config {
 		PostInlineComments:    os.Getenv("SATURNUS_REVIEW_POST_INLINE_COMMENTS") == "1",
 		PostInlineMinSeverity: os.Getenv("SATURNUS_REVIEW_POST_INLINE_MIN_SEVERITY"),
 		NotifyRequester:       os.Getenv("SATURNUS_REVIEW_NOTIFY_REQUESTER") == "1",
+		GithubCustomField:     os.Getenv("SATURNUS_REVIEW_GITHUB_FIELD"),
 	}
 }
 

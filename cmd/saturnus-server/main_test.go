@@ -535,6 +535,10 @@ func TestRequesterDisplayName(t *testing.T) {
 // so name resolution can be exercised without the real contact API.
 type fakeLarkName struct {
 	name string
+	// githubID is returned by GetUserCustomAttr for any user/field.
+	githubID string
+	// users is returned by ListUsers for sync.
+	users []lark.ContactUser
 }
 
 func (f *fakeLarkName) GetTaskContext(ctx context.Context, id string) (lark.Task, error) {
@@ -555,6 +559,9 @@ func (f *fakeLarkName) UpdateTask(string, lark.UpdateTaskInput) error { return n
 func (f *fakeLarkName) ReplyMessage(_, _ string) error                { return nil }
 func (f *fakeLarkName) EnsureTaskList(string) (lark.TaskList, error)  { return lark.TaskList{}, nil }
 func (f *fakeLarkName) AddTaskToList(_, _ string) error               { return nil }
+func (f *fakeLarkName) ResolveCustomField(string) (string, error)     { return "fld_github", nil }
+func (f *fakeLarkName) GetUserCustomAttr(_, _ string) (string, error) { return f.githubID, nil }
+func (f *fakeLarkName) ListUsers() ([]lark.ContactUser, error)        { return f.users, nil }
 
 func newTestReviewWithName(t *testing.T, name string) (botReply, *server) {
 	t.Helper()
@@ -1756,5 +1763,123 @@ func TestGithubLinksAPI(t *testing.T) {
 	srv.unbindGithubUserLink(recorder, del)
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("unbind missing: %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+// newGithubCommandServerField builds a server whose review service can persist
+// GitHub↔Feishu mappings with a lark client that returns the given github id
+// from GetUserCustomAttr and the given users from ListUsers.
+func newGithubCommandServerField(t *testing.T, githubID string, users []lark.ContactUser) (*server, *store.Store) {
+	t.Helper()
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	svc := review.New(st, &fakeLarkName{name: "Wang", githubID: githubID, users: users}, review.Config{Enabled: true, GithubCustomField: "Github ID"})
+	return &server{store: st, lark: lark.New(lark.Config{}), reviews: svc, botOpenID: "ou_bot"}, st
+}
+
+func TestGithubCommandBindAutoFetchByMention(t *testing.T) {
+	srv, _ := newGithubCommandServerField(t, "octo", nil)
+
+	// /sat github bind @zhang: no explicit github_id, so the login is read
+	// from the user's Feishu contact record instead.
+	msg := review.MessageContext{
+		SenderOpenID: "ou_admin",
+		Mentions:     []string{"ou_bot", "ou_zhang"},
+		MentionNames: map[string]string{"ou_zhang": "张三"},
+	}
+	reply := srv.githubReply([]string{"/sat", "github", "bind", "@张三"}, "", msg)
+	for _, want := range []string{"Bound github user octo", "张三", "ou_zhang"} {
+		if !strings.Contains(reply.text, want) {
+			t.Fatalf("bind reply missing %q: %q", want, reply.text)
+		}
+	}
+	links := srv.reviews.ListGithubUserLinks()
+	if len(links) != 1 || links[0].GithubID != "octo" || links[0].LarkOpenID != "ou_zhang" {
+		t.Fatalf("mapping not persisted: %#v", links)
+	}
+}
+
+func TestGithubCommandBindAutoFetchByOpenID(t *testing.T) {
+	srv, _ := newGithubCommandServerField(t, "octo", nil)
+
+	// /sat github bind ou_wang: an ou_xxx argument names the Feishu user and
+	// the login is auto-fetched.
+	reply := srv.githubReply([]string{"/sat", "github", "bind", "ou_wang"}, "", review.MessageContext{SenderOpenID: "ou_admin"})
+	for _, want := range []string{"Bound github user octo", "ou_wang"} {
+		if !strings.Contains(reply.text, want) {
+			t.Fatalf("bind reply missing %q: %q", want, reply.text)
+		}
+	}
+	links := srv.reviews.ListGithubUserLinks()
+	if len(links) != 1 || links[0].GithubID != "octo" || links[0].LarkOpenID != "ou_wang" {
+		t.Fatalf("mapping not persisted: %#v", links)
+	}
+}
+
+func TestGithubCommandBindAutoFetchErrors(t *testing.T) {
+	// No custom field configured and no github_id: the bind fails with
+	// guidance instead of binding a blank login.
+	srv, _ := newGithubCommandServer(t)
+	msg := review.MessageContext{
+		SenderOpenID: "ou_admin",
+		Mentions:     []string{"ou_bot", "ou_zhang"},
+		MentionNames: map[string]string{"ou_zhang": "张三"},
+	}
+	reply := srv.githubReply([]string{"/sat", "github", "bind", "@张三"}, "", msg)
+	if !strings.Contains(reply.text, "Failed to bind github user") {
+		t.Fatalf("unexpected reply: %q", reply.text)
+	}
+	if len(srv.reviews.ListGithubUserLinks()) != 0 {
+		t.Fatal("expected no mapping created on auto-fetch failure")
+	}
+
+	// Field configured but the contact record has no login: same failure.
+	srv2, _ := newGithubCommandServerField(t, "", nil)
+	reply = srv2.githubReply([]string{"/sat", "github", "bind", "@张三"}, "", msg)
+	if !strings.Contains(reply.text, "Failed to bind github user") {
+		t.Fatalf("unexpected reply for empty value: %q", reply.text)
+	}
+}
+
+func TestGithubCommandSync(t *testing.T) {
+	srv, _ := newGithubCommandServerField(t, "", []lark.ContactUser{
+		{OpenID: "ou_octo", Name: "Octo", CustomAttrs: map[string]string{"fld_github": "octo"}},
+		{OpenID: "ou_none", Name: "None", CustomAttrs: map[string]string{"fld_github": ""}},
+	})
+	reply := srv.githubReply([]string{"/sat", "github", "sync"}, "", review.MessageContext{SenderOpenID: "ou_admin"})
+	if !strings.Contains(reply.text, "1 bound, 1 skipped") {
+		t.Fatalf("unexpected sync reply: %q", reply.text)
+	}
+	links := srv.reviews.ListGithubUserLinks()
+	if len(links) != 1 || links[0].GithubID != "octo" || links[0].LarkOpenID != "ou_octo" {
+		t.Fatalf("mappings not persisted by sync: %#v", links)
+	}
+}
+
+func TestGithubCommandSyncUnconfigured(t *testing.T) {
+	// Without SATURNUS_REVIEW_GITHUB_FIELD the sync refuses to run.
+	srv, _ := newGithubCommandServer(t)
+	reply := srv.githubReply([]string{"/sat", "github", "sync"}, "", review.MessageContext{SenderOpenID: "ou_admin"})
+	if !strings.Contains(reply.text, "Failed to sync github users") {
+		t.Fatalf("unexpected reply: %q", reply.text)
+	}
+}
+
+func TestGithubLinksSyncAPI(t *testing.T) {
+	srv, _ := newGithubCommandServerField(t, "", []lark.ContactUser{
+		{OpenID: "ou_octo", Name: "Octo", CustomAttrs: map[string]string{"fld_github": "octo"}},
+		{OpenID: "ou_none", Name: "None", CustomAttrs: map[string]string{"fld_github": ""}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	recorder := httptest.NewRecorder()
+	srv.syncGithubUserLinks(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("sync api: %d %s", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), `"bound":1`) || !strings.Contains(recorder.Body.String(), `"skipped":1`) {
+		t.Fatalf("unexpected sync body: %s", recorder.Body.String())
 	}
 }

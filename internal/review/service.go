@@ -63,6 +63,10 @@ type Config struct {
 	// review succeeds with a structured verdict: verdict, finding counts and
 	// how many inline comments were posted to the PR.
 	NotifyRequester bool
+	// GithubCustomField is the name or id of the org's Feishu custom user
+	// field holding GitHub logins. When set, /sat github bind @user (without
+	// an explicit github_id) and /sat github sync read logins from it.
+	GithubCustomField string
 }
 
 var ErrAlreadyPending = errors.New("review already in progress")
@@ -143,6 +147,11 @@ type larkClient interface {
 	ReplyMessage(messageID, text string) error
 	EnsureTaskList(name string) (lark.TaskList, error)
 	AddTaskToList(taskGUID, taskListGUID string) error
+	// Contact custom-field surface used to auto-fetch GitHub logins from the
+	// org's Feishu user records ("Github ID" custom field).
+	ResolveCustomField(field string) (string, error)
+	GetUserCustomAttr(openID, field string) (string, error)
+	ListUsers() ([]lark.ContactUser, error)
 }
 
 // job is one unit of work for the worker pool: a review execution or a
@@ -1005,12 +1014,21 @@ func (s *Service) followerCandidates(ctx MessageContext) []store.ReviewFollower 
 }
 
 // BindGithubUser binds a GitHub login to a Feishu user so reviews of PRs
-// authored by that GitHub user are attributed to the Feishu user. The Feishu
-// display name is resolved from the contact API when not provided.
+// authored by that GitHub user are attributed to the Feishu user. When
+// githubID is empty and the GithubCustomField is configured, the login is
+// auto-fetched from the user's Feishu contact record. The Feishu display name
+// is resolved from the contact API when not provided.
 func (s *Service) BindGithubUser(githubID, larkOpenID, larkName, boundBy string) (store.GithubUserLink, error) {
 	githubID = normalizeGithubID(githubID)
+	if githubID == "" && s.cfg.GithubCustomField != "" && s.lark.Enabled() {
+		id, err := s.lark.GetUserCustomAttr(larkOpenID, s.cfg.GithubCustomField)
+		if err != nil {
+			return store.GithubUserLink{}, fmt.Errorf("resolve github id from feishu: %w", err)
+		}
+		githubID = normalizeGithubID(id)
+	}
 	if githubID == "" {
-		return store.GithubUserLink{}, errors.New("empty github id")
+		return store.GithubUserLink{}, errors.New("empty github id (pass one, or configure SATURNUS_REVIEW_GITHUB_FIELD so the bot can read it from the Feishu contact)")
 	}
 	if larkOpenID == "" {
 		return store.GithubUserLink{}, errors.New("empty lark open_id")
@@ -1026,6 +1044,44 @@ func (s *Service) BindGithubUser(githubID, larkOpenID, larkName, boundBy string)
 		LarkName:   larkName,
 		BoundBy:    boundBy,
 	})
+}
+
+// SyncGithubUserLinks scans every contact user visible to the app and binds
+// those whose GitHub custom field holds a login. Users without a login (or
+// already lacking the field) are counted as skipped; existing mappings are
+// upserted with the contact's current name.
+func (s *Service) SyncGithubUserLinks(boundBy string) (bound, skipped int, err error) {
+	if !s.lark.Enabled() {
+		return 0, 0, errors.New("lark client disabled")
+	}
+	if s.cfg.GithubCustomField == "" {
+		return 0, 0, errors.New("github custom field not configured (SATURNUS_REVIEW_GITHUB_FIELD)")
+	}
+	fieldID, err := s.lark.ResolveCustomField(s.cfg.GithubCustomField)
+	if err != nil {
+		return 0, 0, err
+	}
+	users, err := s.lark.ListUsers()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, u := range users {
+		login := normalizeGithubID(u.CustomAttrs[fieldID])
+		if login == "" {
+			skipped++
+			continue
+		}
+		if _, err := s.store.BindGithubUserLink(store.GithubUserLink{
+			GithubID:   login,
+			LarkOpenID: u.OpenID,
+			LarkName:   u.Name,
+			BoundBy:    boundBy,
+		}); err != nil {
+			return bound, skipped, fmt.Errorf("bind %s -> %s: %w", login, u.OpenID, err)
+		}
+		bound++
+	}
+	return bound, skipped, nil
 }
 
 // UnbindGithubUser removes the GitHub↔Feishu mapping for a GitHub login.

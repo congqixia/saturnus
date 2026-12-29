@@ -30,6 +30,11 @@ type Client struct {
 	tokenMu    sync.Mutex
 	token      string
 	tokenExp   time.Time
+
+	// Cached org custom user field schema (contact.v3.user_custom_attrs).
+	fieldMu      sync.Mutex
+	fields       []ContactCustomField
+	fieldsLoaded bool
 }
 
 func New(cfg Config) *Client {
@@ -232,6 +237,27 @@ func (c *Client) sendJSONDecodeContext(ctx context.Context, method, url string, 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	return c.doTokenRequest(ctx, req, out)
+}
+
+// getJSONDecodeContext issues a GET request with the tenant token and decodes
+// the response body into out.
+func (c *Client) getJSONDecodeContext(ctx context.Context, url string, out any) error {
+	token, err := c.tenantTokenContext(ctx)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return c.doTokenRequest(ctx, req, out)
+}
+
+// doTokenRequest performs an authenticated request and decodes the Feishu
+// envelope ({code, msg, data}) into out when non-nil.
+func (c *Client) doTokenRequest(ctx context.Context, req *http.Request, out any) error {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err
@@ -255,9 +281,7 @@ func (c *Client) sendJSONDecodeContext(ctx context.Context, method, url string, 
 		return fmt.Errorf("lark api failed: code=%d msg=%s", envelope.Code, envelope.Msg)
 	}
 	if out != nil {
-		if err := json.Unmarshal(raw, out); err != nil {
-			return err
-		}
+		return json.Unmarshal(raw, out)
 	}
 	return nil
 }
@@ -786,6 +810,16 @@ type ContactUser struct {
 	Name   string `json:"name"`
 	Email  string `json:"email"`
 	Mobile string `json:"mobile"`
+	// CustomAttrs holds the user's custom field values keyed by field id
+	// (assembled from the contact API's custom_attrs array, not from JSON).
+	CustomAttrs map[string]string `json:"-"`
+}
+
+// ContactCustomField is one org custom user field (自定义字段) definition, e.g.
+// the "Github ID" field used to attribute review requesters.
+type ContactCustomField struct {
+	ID   string
+	Name string
 }
 
 func (c *Client) GetUserName(openID string) (string, error) {
@@ -948,6 +982,198 @@ func parseContactUsers(raw []byte) ([]ContactUser, error) {
 		users = append(users, u)
 	}
 	return users, nil
+}
+
+// ListCustomFields returns every org custom user field definition. The field
+// schema is cached after the first successful fetch.
+func (c *Client) ListCustomFields() ([]ContactCustomField, error) {
+	if !c.Enabled() {
+		return nil, errors.New("lark client disabled")
+	}
+	c.fieldMu.Lock()
+	defer c.fieldMu.Unlock()
+	if c.fieldsLoaded {
+		return c.fields, nil
+	}
+	fields, err := c.fetchCustomFields()
+	if err != nil {
+		return nil, err
+	}
+	c.fields, c.fieldsLoaded = fields, true
+	return fields, nil
+}
+
+func (c *Client) fetchCustomFields() ([]ContactCustomField, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var out []ContactCustomField
+	pageToken := ""
+	for {
+		u := "https://open.feishu.cn/open-apis/contact/v3/user_custom_attrs?page_size=100"
+		if pageToken != "" {
+			u += "&page_token=" + url.QueryEscape(pageToken)
+		}
+		var page struct {
+			Data struct {
+				Items []struct {
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"items"`
+				HasMore   bool   `json:"has_more"`
+				PageToken string `json:"page_token"`
+			} `json:"data"`
+		}
+		if err := c.getJSONDecodeContext(ctx, u, &page); err != nil {
+			return nil, err
+		}
+		for _, it := range page.Data.Items {
+			if it.ID != "" {
+				out = append(out, ContactCustomField{ID: it.ID, Name: it.Name})
+			}
+		}
+		if !page.Data.HasMore {
+			break
+		}
+		pageToken = page.Data.PageToken
+	}
+	return out, nil
+}
+
+// ResolveCustomField returns the id of the org custom user field matching
+// field, which may be the field id itself or its (case-insensitive) name.
+func (c *Client) ResolveCustomField(field string) (string, error) {
+	if !c.Enabled() {
+		return "", errors.New("lark client disabled")
+	}
+	return c.resolveCustomField(field)
+}
+
+func (c *Client) resolveCustomField(field string) (string, error) {
+	field = strings.TrimSpace(field)
+	if field == "" {
+		return "", errors.New("empty custom field")
+	}
+	fields, err := c.ListCustomFields()
+	if err != nil {
+		return "", err
+	}
+	for _, f := range fields {
+		if f.ID == field || strings.EqualFold(f.Name, field) {
+			return f.ID, nil
+		}
+	}
+	names := make([]string, 0, len(fields))
+	for _, f := range fields {
+		names = append(names, f.Name)
+	}
+	return "", fmt.Errorf("no custom user field matches %q (available: %s)", field, strings.Join(names, ", "))
+}
+
+// GetUserCustomAttr returns the value of the given custom field (id or name)
+// for one user. Empty when the user has no value set.
+func (c *Client) GetUserCustomAttr(openID, field string) (string, error) {
+	if !c.Enabled() {
+		return "", errors.New("lark client disabled")
+	}
+	fieldID, err := c.resolveCustomField(field)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	url := "https://open.feishu.cn/open-apis/contact/v3/users/" + url.PathEscape(openID) + "?user_id_type=open_id"
+	var out struct {
+		Data struct {
+			User struct {
+				CustomAttrs []struct {
+					ID    string `json:"id"`
+					Value string `json:"value"`
+				} `json:"custom_attrs"`
+			} `json:"user"`
+		} `json:"data"`
+	}
+	if err := c.getJSONDecodeContext(ctx, url, &out); err != nil {
+		return "", err
+	}
+	for _, attr := range out.Data.User.CustomAttrs {
+		if attr.ID == fieldID {
+			return strings.TrimSpace(attr.Value), nil
+		}
+	}
+	return "", nil
+}
+
+// ListUsers returns every contact user visible to the app (root department and
+// its sub-departments), with their custom attribute values keyed by field id.
+func (c *Client) ListUsers() ([]ContactUser, error) {
+	if !c.Enabled() {
+		return nil, errors.New("lark client disabled")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	root, err := c.rootDepartmentID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []ContactUser
+	pageToken := ""
+	for {
+		u := "https://open.feishu.cn/open-apis/contact/v3/users?department_id=" + url.QueryEscape(root) + "&page_size=100&user_id_type=open_id"
+		if pageToken != "" {
+			u += "&page_token=" + url.QueryEscape(pageToken)
+		}
+		var page struct {
+			Data struct {
+				Items []struct {
+					OpenID      string `json:"open_id"`
+					Name        string `json:"name"`
+					CustomAttrs []struct {
+						ID    string `json:"id"`
+						Value string `json:"value"`
+					} `json:"custom_attrs"`
+				} `json:"items"`
+				HasMore   bool   `json:"has_more"`
+				PageToken string `json:"page_token"`
+			} `json:"data"`
+		}
+		if err := c.getJSONDecodeContext(ctx, u, &page); err != nil {
+			return nil, err
+		}
+		for _, it := range page.Data.Items {
+			if it.OpenID == "" {
+				continue
+			}
+			u := ContactUser{OpenID: it.OpenID, Name: it.Name, CustomAttrs: map[string]string{}}
+			for _, a := range it.CustomAttrs {
+				u.CustomAttrs[a.ID] = strings.TrimSpace(a.Value)
+			}
+			out = append(out, u)
+		}
+		if !page.Data.HasMore {
+			break
+		}
+		pageToken = page.Data.PageToken
+	}
+	return out, nil
+}
+
+// rootDepartmentID resolves the tenant's root department id, which scopes the
+// full user listing.
+func (c *Client) rootDepartmentID(ctx context.Context) (string, error) {
+	var out struct {
+		Data struct {
+			Tenant struct {
+				RootDepartmentID string `json:"root_department_id"`
+			} `json:"tenant"`
+		} `json:"data"`
+	}
+	if err := c.getJSONDecodeContext(ctx, "https://open.feishu.cn/open-apis/contact/v3/tenant", &out); err != nil {
+		return "", err
+	}
+	if out.Data.Tenant.RootDepartmentID == "" {
+		return "", errors.New("lark tenant lookup returned no root department")
+	}
+	return out.Data.Tenant.RootDepartmentID, nil
 }
 
 func isAllDigits(value string) bool {

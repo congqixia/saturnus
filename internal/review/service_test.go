@@ -519,6 +519,10 @@ type fakeLark struct {
 	tasklistAdds []string
 	userName     string
 	userCalls    int
+	// customAttr is returned by GetUserCustomAttr for any user/field.
+	customAttr string
+	// users is returned by ListUsers for sync.
+	users []lark.ContactUser
 }
 
 func (f *fakeLark) Enabled() bool { return f.enabled }
@@ -578,6 +582,18 @@ func (f *fakeLark) EnsureTaskList(name string) (lark.TaskList, error) {
 func (f *fakeLark) AddTaskToList(taskGUID, taskListGUID string) error {
 	f.tasklistAdds = append(f.tasklistAdds, taskGUID+"->"+taskListGUID)
 	return nil
+}
+
+func (f *fakeLark) ResolveCustomField(field string) (string, error) {
+	return "fld_github", nil
+}
+
+func (f *fakeLark) GetUserCustomAttr(openID, field string) (string, error) {
+	return f.customAttr, nil
+}
+
+func (f *fakeLark) ListUsers() ([]lark.ContactUser, error) {
+	return f.users, nil
 }
 
 func TestCreateTaskFilesUnderTaskGroup(t *testing.T) {

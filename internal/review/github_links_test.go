@@ -387,3 +387,104 @@ func TestFollowerCandidatesResolveNamesViaContact(t *testing.T) {
 		}
 	}
 }
+
+func TestBindGithubUserAutoFetchFromFeishu(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// With GithubCustomField configured, an empty github id reads the login
+	// from the user's Feishu contact record instead of erroring.
+	fake := &fakeLark{enabled: true, customAttr: "@Octo "}
+	svc := New(st, fake, Config{GithubCustomField: "Github ID"})
+	bound, err := svc.BindGithubUser("", "ou_octo", "", "ou_admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound.GithubID != "octo" {
+		t.Fatalf("auto-fetched github id = %q, want octo", bound.GithubID)
+	}
+	if bound.LarkOpenID != "ou_octo" {
+		t.Fatalf("lark open_id = %q, want ou_octo", bound.LarkOpenID)
+	}
+}
+
+func TestBindGithubUserAutoFetchEmptyValue(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// The contact record has no login on the custom field: the bind fails with
+	// the same "empty github id" guidance instead of binding a blank login.
+	svc := New(st, &fakeLark{enabled: true, customAttr: "  "}, Config{GithubCustomField: "Github ID"})
+	if _, err := svc.BindGithubUser("", "ou_octo", "", "ou_admin"); err == nil {
+		t.Fatal("expected error when the Feishu custom field value is empty")
+	}
+}
+
+func TestSyncGithubUserLinks(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	fake := &fakeLark{enabled: true, users: []lark.ContactUser{
+		{OpenID: "ou_octo", Name: "Octo", CustomAttrs: map[string]string{"fld_github": "octo"}},
+		{OpenID: "ou_dev", Name: "Dev", CustomAttrs: map[string]string{"fld_github": "@Dev "}},
+		{OpenID: "ou_none", Name: "None", CustomAttrs: map[string]string{"fld_github": ""}},
+		{OpenID: "ou_missing", Name: "Missing", CustomAttrs: map[string]string{}},
+	}}
+	svc := New(st, fake, Config{GithubCustomField: "Github ID"})
+
+	bound, skipped, err := svc.SyncGithubUserLinks("ou_admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound != 2 || skipped != 2 {
+		t.Fatalf("sync counts = bound %d skipped %d, want 2/2", bound, skipped)
+	}
+	links := svc.ListGithubUserLinks()
+	if len(links) != 2 {
+		t.Fatalf("links = %#v, want 2", links)
+	}
+	seen := map[string]string{}
+	for _, l := range links {
+		seen[l.GithubID] = l.LarkOpenID
+	}
+	if seen["octo"] != "ou_octo" || seen["dev"] != "ou_dev" {
+		t.Fatalf("unexpected links: %#v", seen)
+	}
+
+	// Re-syncing upserts (no duplicates) and reports the same counts.
+	bound2, _, err := svc.SyncGithubUserLinks("ou_admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound2 != 2 || len(svc.ListGithubUserLinks()) != 2 {
+		t.Fatalf("re-sync bound=%d links=%d, want 2/2", bound2, len(svc.ListGithubUserLinks()))
+	}
+}
+
+func TestSyncGithubUserLinksRequiresField(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/saturnus.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Without GithubCustomField configured the sync refuses to run, and with a
+	// disabled lark client it errors too.
+	svc := New(st, &fakeLark{enabled: true}, Config{})
+	if _, _, err := svc.SyncGithubUserLinks("ou_admin"); err == nil {
+		t.Fatal("expected error when github custom field is not configured")
+	}
+	svc = New(st, &fakeLark{enabled: false}, Config{GithubCustomField: "Github ID"})
+	if _, _, err := svc.SyncGithubUserLinks("ou_admin"); err == nil {
+		t.Fatal("expected error when lark client is disabled")
+	}
+}

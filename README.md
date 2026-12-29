@@ -145,6 +145,8 @@ Supported text commands:
 - `/sat reply <review_id> <message>` — reviewer replies to the requester via DM
 - `/sat requester <review_id> @user|ou_xxx` — update an existing review's requester (mention the user, or pass an open_id); archived reviews are rejected
 - `/sat github bind <github_id> @user|ou_xxx` — bind a GitHub login to a Feishu user so reviews of that author's PRs are attributed to them (the mapping is stored in the DB; pass the open_id when the user can't be @mentioned)
+- `/sat github bind @user|ou_xxx` — bind using the GitHub login read from the user's Feishu contact record (the "Github ID" custom field, see `SATURNUS_REVIEW_GITHUB_FIELD`)
+- `/sat github sync` — scan every contact user and bind everyone whose Github ID custom field holds a login
 - `/sat github unbind <github_id>` — remove a GitHub↔Feishu mapping
 - `/sat github list` — show every GitHub↔Feishu mapping
 - `/sat tasks` — list feature tasks (archived tasks are hidden); linked task IDs open their Feishu tasks
@@ -271,6 +273,7 @@ Environment variables:
 | `SATURNUS_REVIEW_POST_INLINE_MIN_SEVERITY` | P2 | lowest finding severity posted as an inline comment: `P2` = all, `P1` = only P0/P1 |
 | `SATURNUS_REVIEW_POST_RETRY_INTERVAL` | 10m | how often the server re-scans succeeded reviews whose comments were never posted (e.g. a transient GitHub rate limit at completion time) and backfills them; `0` disables the sweep |
 | `SATURNUS_REVIEW_NOTIFY_REQUESTER` | 0 | DM the requester a short result once the review succeeds: verdict, finding counts (P0/P1/P2), and how many inline comments were posted to the PR |
+| `SATURNUS_REVIEW_GITHUB_FIELD` | - | name or id of the org's Feishu **custom user field** holding GitHub logins (e.g. `Github ID`). When set, `/sat github bind @user|ou_xxx` auto-fetches the login from the user's contact record, and `/sat github sync` bulk-binds every user with a value |
 
 ### Remote review workers
 
@@ -730,9 +733,22 @@ the stored requester and its display name; archived reviews are rejected.
 A persistent mapping (the `github_user_links` table) binds a GitHub login to
 the Feishu user who owns it, so a review's requester can be attributed
 automatically from the PR author instead of whoever pasted the PR link into
-chat. Maintain it with `/sat github bind|unbind|list` (admin-gated) or the REST
-endpoints `GET /api/github-links`, `PUT /api/github-links/{github_id}` and
-`DELETE /api/github-links/{github_id}`.
+chat. Maintain it with `/sat github bind|sync|unbind|list` (admin-gated) or the
+REST endpoints `GET /api/github-links`, `PUT /api/github-links/{github_id}`,
+`POST /api/github-links/sync` and `DELETE /api/github-links/{github_id}`.
+
+When the org stores GitHub logins in a Feishu **custom user field** (such as
+"Github ID"), the login can be read from the contact API instead of typed by
+hand. Set `SATURNUS_REVIEW_GITHUB_FIELD` to the field's name or id, then:
+
+- `/sat github bind @user` or `/sat github bind ou_xxx` (no explicit
+  `github_id`) auto-fetches the login from that user's contact record;
+- `/sat github sync` walks every contact user visible to the app and binds each
+  one whose field has a value, reporting how many were bound vs skipped.
+
+The bot needs field-level read permission on the custom field (and, for `sync`,
+contact list visibility) in the Feishu admin console; otherwise `custom_attrs`
+comes back empty and the bind/sync reports no logins.
 
 When a review is submitted for a PR whose author has a mapping, the mapped
 Feishu user becomes the review's requester (the PR owner), and every other

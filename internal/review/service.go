@@ -67,6 +67,12 @@ type Config struct {
 	// field holding GitHub logins. When set, /sat github bind @user (without
 	// an explicit github_id) and /sat github sync read logins from it.
 	GithubCustomField string
+	// AutoRequeueOutdated, when enabled, automatically re-queues a finished
+	// review whose PR head moved since the last run whenever a refresh records
+	// the new head (manual /sat refresh, the periodic review sweep, or the
+	// Tasks background refresh). Defaults to enabled; set
+	// SATURNUS_REVIEW_AUTO_REQUEUE_OUTDATED=0 to disable.
+	AutoRequeueOutdated bool
 }
 
 var ErrAlreadyPending = errors.New("review already in progress")
@@ -804,8 +810,11 @@ type RefreshResult struct {
 	TaskUpdated   bool
 	TaskCompleted bool
 	NewReviews    int
-	Skipped       string
-	Error         string
+	// Requeued reports that the review was automatically re-queued because the
+	// PR head moved since the last run (see Config.AutoRequeueOutdated).
+	Requeued bool
+	Skipped  string
+	Error    string
 }
 
 func (s *Service) authorizeRefresh(message MessageContext) error {
@@ -851,6 +860,9 @@ func (s *Service) FormatRefreshResult(req store.ReviewRequest, res RefreshResult
 	if res.TaskCompleted {
 		b.WriteString("\ntask completed")
 	}
+	if res.Requeued {
+		b.WriteString("\nauto-requeued (PR head moved)")
+	}
 	if res.Error != "" {
 		fmt.Fprintf(&b, "\nerror=%s", res.Error)
 	}
@@ -878,6 +890,9 @@ func (s *Service) FormatRefreshAll(reqs []store.ReviewRequest, results []Refresh
 		}
 		if res.TaskUpdated {
 			fmt.Fprintf(&b, " task+%d", res.NewReviews)
+		}
+		if res.Requeued {
+			b.WriteString(" requeued")
 		}
 		if res.Error != "" {
 			fmt.Fprintf(&b, " error=%s", res.Error)

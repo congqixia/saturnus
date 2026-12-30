@@ -119,6 +119,22 @@ func (s *Service) syncReview(ctx context.Context, snapshot store.ReviewRequest, 
 	if result.Error == "" {
 		req.RefreshedAt = time.Now().UTC()
 	}
+	if s.cfg.AutoRequeueOutdated && result.Error == "" && ReviewOutdated(req) &&
+		(req.Status == "succeeded" || req.Status == "failed") {
+		// The PR head moved since the last run. Automatically re-queue the
+		// review instead of leaving it OUTDATED until someone manually triggers
+		// a retry, so a refresh alone keeps the review current. The session is
+		// kept so the new run resumes the same tool conversation, mirroring
+		// retryFinished. Every completed run sets both heads to the reviewed
+		// commit, so only a later PR push can re-trigger this.
+		req.Status = "pending"
+		req.ResultText, req.Error = "", ""
+		req.Verdict, req.Summary = "", ""
+		req.CompletedAt = time.Time{}
+		req.CommentsPostedAt = time.Time{}
+		req.RetryReason = "auto-requeued after refresh; PR head changed"
+		result.Requeued = true
+	}
 	// Checkpoint local state after a cancelled remote call; shutdown waits for it.
 	checkpoint, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
@@ -129,7 +145,24 @@ func (s *Service) syncReview(ctx context.Context, snapshot store.ReviewRequest, 
 	if !saved {
 		return req, result, ErrSyncDeferred
 	}
+	if result.Requeued {
+		// SaveReviewSync only owns sync columns; persist the requeue reset of
+		// the run fields under the same per-review lock (retryFinished does the
+		// same) so listings and describe cards do not show stale verdict or
+		// completion data for a pending review.
+		if _, err := s.store.UpdateReview(req); err != nil {
+			return req, result, err
+		}
+	}
 	req, err = s.store.GetReview(id)
+	if err != nil {
+		return req, result, err
+	}
+	if result.Requeued {
+		// Only enqueue after the pending state was durably saved; a deferred
+		// CAS means another writer won, so no job is started here.
+		s.enqueue("review", req.ID)
+	}
 	return req, result, err
 }
 

@@ -3135,6 +3135,7 @@ func reviewConfig(repos map[string]string) review.Config {
 		PostInlineMinSeverity: os.Getenv("SATURNUS_REVIEW_POST_INLINE_MIN_SEVERITY"),
 		NotifyRequester:       os.Getenv("SATURNUS_REVIEW_NOTIFY_REQUESTER") == "1",
 		GithubCustomField:     os.Getenv("SATURNUS_REVIEW_GITHUB_FIELD"),
+		AutoRequeueOutdated:   os.Getenv("SATURNUS_REVIEW_AUTO_REQUEUE_OUTDATED") != "0",
 	}
 }
 

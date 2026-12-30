@@ -274,6 +274,7 @@ Environment variables:
 | `SATURNUS_REVIEW_POST_RETRY_INTERVAL` | 10m | how often the server re-scans succeeded reviews whose comments were never posted (e.g. a transient GitHub rate limit at completion time) and backfills them; `0` disables the sweep |
 | `SATURNUS_REVIEW_NOTIFY_REQUESTER` | 0 | DM the requester a short result once the review succeeds: verdict, finding counts (P0/P1/P2), and how many inline comments were posted to the PR |
 | `SATURNUS_REVIEW_GITHUB_FIELD` | - | name or id of the org's Feishu **custom user field** holding GitHub logins (e.g. `Github ID`). When set, `/sat github bind @user|ou_xxx` auto-fetches the login from the user's contact record, and `/sat github sync` bulk-binds every user with a value |
+| `SATURNUS_REVIEW_AUTO_REQUEUE_OUTDATED` | 1 | when a refresh (manual or scheduled) records a PR head newer than the last reviewed one, automatically re-queue the review instead of leaving it `OUTDATED` until a manual retry; set to `0` to disable |
 
 ### Remote review workers
 
@@ -803,7 +804,17 @@ With Review enabled, the server runs a sweep at startup and waits
 `SATURNUS_REVIEW_REFRESH_INTERVAL` (default `10m`) after each sweep finishes.
 Invalid or negative durations prevent startup. Set the interval to `0` to
 disable this scheduler. Manual commands and Tasks synchronization remain available.
-Refresh never queues a new review.
+
+A refresh (manual or scheduled) never queues a brand-new review, but by default
+it **re-queues a finished review whose PR head moved**: when the head recorded
+by the refresh differs from the head the last run reviewed, the review is reset
+to `pending` with reason `auto-requeued after refresh; PR head changed` and
+re-enqueued, so a push does not leave the review `OUTDATED` until someone runs
+`/sat retry`. Set `SATURNUS_REVIEW_AUTO_REQUEUE_OUTDATED=0` to keep the previous
+behavior (refresh only records the head and marks the review `OUTDATED`).
+Archived (merged/closed) and currently pending/running reviews are never
+re-queued, and a completed run always clears the tag by recording the reviewed
+head, so each new push triggers at most one automatic re-review.
 
 When automatic Tasks refresh is enabled, it handles PRs in its repository
 whitelist linked to an `open` or `in_progress` Saturnus task. The Review

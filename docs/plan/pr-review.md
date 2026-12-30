@@ -261,6 +261,24 @@ Listings: `ListReviews(status, includeArchived)` excludes archived by default;
 `/sat reviews all` / `/sat reviews archived` and `GET /api/reviews?archived=1`
 opt in.
 
+### Automatic re-queue of outdated reviews
+
+When `SATURNUS_REVIEW_AUTO_REQUEUE_OUTDATED` is enabled (the default), any
+refresh that records a PR head newer than the head the last run reviewed
+re-queues the review instead of leaving it `OUTDATED`: the review is reset to
+`pending` with `retry_reason = "auto-requeued after refresh; PR head changed"`
+and enqueued on the same worker pool, resuming the previous tool session just
+like a manual retry. This applies to every refresh path — `/sat refresh`,
+`/sat refresh all`, the periodic review sweep, and the Tasks background refresh
+(`SyncPR`). The re-queue happens inside `syncReview` under the per-review lock,
+after the `SaveReviewSync` CAS commits; the run fields (result, verdict,
+completion timestamps) are cleared in the same transaction via `UpdateReview`
+so a pending review never shows stale verdict data, and the job is enqueued only
+after the pending state is durable. Archived (merged/closed) and
+pending/running reviews are never re-queued, and because every completed run
+sets both `head_commit` and `pr_head_commit` to the reviewed head, a review is
+re-queued at most once per push.
+
 ### Reactions
 
 `/sat act <review_id> <instruction>` records a reaction (status `pending`) and

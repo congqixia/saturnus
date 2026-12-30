@@ -31,7 +31,7 @@ type Client struct {
 	token      string
 	tokenExp   time.Time
 
-	// Cached org custom user field schema (contact.v3.user_custom_attrs).
+	// Cached org custom user field schema (contact.v3.custom_attrs).
 	fieldMu      sync.Mutex
 	fields       []ContactCustomField
 	fieldsLoaded bool
@@ -1009,15 +1009,19 @@ func (c *Client) fetchCustomFields() ([]ContactCustomField, error) {
 	var out []ContactCustomField
 	pageToken := ""
 	for {
-		u := "https://open.feishu.cn/open-apis/contact/v3/user_custom_attrs?page_size=100"
+		u := "https://open.feishu.cn/open-apis/contact/v3/custom_attrs?page_size=100"
 		if pageToken != "" {
 			u += "&page_token=" + url.QueryEscape(pageToken)
 		}
 		var page struct {
 			Data struct {
 				Items []struct {
-					ID   string `json:"id"`
-					Name string `json:"name"`
+					ID string `json:"id"`
+					// The field name is localized (i18n_name), not a plain name.
+					I18nName []struct {
+						Locale string `json:"locale"`
+						Value  string `json:"value"`
+					} `json:"i18n_name"`
 				} `json:"items"`
 				HasMore   bool   `json:"has_more"`
 				PageToken string `json:"page_token"`
@@ -1027,9 +1031,10 @@ func (c *Client) fetchCustomFields() ([]ContactCustomField, error) {
 			return nil, err
 		}
 		for _, it := range page.Data.Items {
-			if it.ID != "" {
-				out = append(out, ContactCustomField{ID: it.ID, Name: it.Name})
+			if it.ID == "" {
+				continue
 			}
+			out = append(out, ContactCustomField{ID: it.ID, Name: customFieldDisplayName(it.I18nName)})
 		}
 		if !page.Data.HasMore {
 			break
@@ -1037,6 +1042,33 @@ func (c *Client) fetchCustomFields() ([]ContactCustomField, error) {
 		pageToken = page.Data.PageToken
 	}
 	return out, nil
+}
+
+// customFieldDisplayName picks a human-readable name from the field's
+// localized i18n_name entries: en_us first, then zh_cn, then any first value.
+func customFieldDisplayName(i18n []struct {
+	Locale string `json:"locale"`
+	Value  string `json:"value"`
+}) string {
+	if len(i18n) == 0 {
+		return ""
+	}
+	for _, entry := range i18n {
+		if entry.Locale == "en_us" && strings.TrimSpace(entry.Value) != "" {
+			return strings.TrimSpace(entry.Value)
+		}
+	}
+	for _, entry := range i18n {
+		if entry.Locale == "zh_cn" && strings.TrimSpace(entry.Value) != "" {
+			return strings.TrimSpace(entry.Value)
+		}
+	}
+	for _, entry := range i18n {
+		if strings.TrimSpace(entry.Value) != "" {
+			return strings.TrimSpace(entry.Value)
+		}
+	}
+	return ""
 }
 
 // ResolveCustomField returns the id of the org custom user field matching
@@ -1069,6 +1101,15 @@ func (c *Client) resolveCustomField(field string) (string, error) {
 	return "", fmt.Errorf("no custom user field matches %q (available: %s)", field, strings.Join(names, ", "))
 }
 
+// userCustomAttr mirrors the contact API's user_custom_attr entry: the value
+// is an object, and TEXT fields carry the text in Value.Text.
+type userCustomAttr struct {
+	ID    string `json:"id"`
+	Value struct {
+		Text string `json:"text"`
+	} `json:"value"`
+}
+
 // GetUserCustomAttr returns the value of the given custom field (id or name)
 // for one user. Empty when the user has no value set.
 func (c *Client) GetUserCustomAttr(openID, field string) (string, error) {
@@ -1085,10 +1126,7 @@ func (c *Client) GetUserCustomAttr(openID, field string) (string, error) {
 	var out struct {
 		Data struct {
 			User struct {
-				CustomAttrs []struct {
-					ID    string `json:"id"`
-					Value string `json:"value"`
-				} `json:"custom_attrs"`
+				CustomAttrs []userCustomAttr `json:"custom_attrs"`
 			} `json:"user"`
 		} `json:"data"`
 	}
@@ -1097,7 +1135,7 @@ func (c *Client) GetUserCustomAttr(openID, field string) (string, error) {
 	}
 	for _, attr := range out.Data.User.CustomAttrs {
 		if attr.ID == fieldID {
-			return strings.TrimSpace(attr.Value), nil
+			return strings.TrimSpace(attr.Value.Text), nil
 		}
 	}
 	return "", nil
@@ -1105,32 +1143,26 @@ func (c *Client) GetUserCustomAttr(openID, field string) (string, error) {
 
 // ListUsers returns every contact user visible to the app (root department and
 // its sub-departments), with their custom attribute values keyed by field id.
+// The root department id is fixed to "0" by the contact API.
 func (c *Client) ListUsers() ([]ContactUser, error) {
 	if !c.Enabled() {
 		return nil, errors.New("lark client disabled")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	root, err := c.rootDepartmentID(ctx)
-	if err != nil {
-		return nil, err
-	}
 	var out []ContactUser
 	pageToken := ""
 	for {
-		u := "https://open.feishu.cn/open-apis/contact/v3/users?department_id=" + url.QueryEscape(root) + "&page_size=100&user_id_type=open_id"
+		u := "https://open.feishu.cn/open-apis/contact/v3/users?department_id=0&page_size=50&user_id_type=open_id"
 		if pageToken != "" {
 			u += "&page_token=" + url.QueryEscape(pageToken)
 		}
 		var page struct {
 			Data struct {
 				Items []struct {
-					OpenID      string `json:"open_id"`
-					Name        string `json:"name"`
-					CustomAttrs []struct {
-						ID    string `json:"id"`
-						Value string `json:"value"`
-					} `json:"custom_attrs"`
+					OpenID      string           `json:"open_id"`
+					Name        string           `json:"name"`
+					CustomAttrs []userCustomAttr `json:"custom_attrs"`
 				} `json:"items"`
 				HasMore   bool   `json:"has_more"`
 				PageToken string `json:"page_token"`
@@ -1143,11 +1175,11 @@ func (c *Client) ListUsers() ([]ContactUser, error) {
 			if it.OpenID == "" {
 				continue
 			}
-			u := ContactUser{OpenID: it.OpenID, Name: it.Name, CustomAttrs: map[string]string{}}
+			user := ContactUser{OpenID: it.OpenID, Name: it.Name, CustomAttrs: map[string]string{}}
 			for _, a := range it.CustomAttrs {
-				u.CustomAttrs[a.ID] = strings.TrimSpace(a.Value)
+				user.CustomAttrs[a.ID] = strings.TrimSpace(a.Value.Text)
 			}
-			out = append(out, u)
+			out = append(out, user)
 		}
 		if !page.Data.HasMore {
 			break
@@ -1155,25 +1187,6 @@ func (c *Client) ListUsers() ([]ContactUser, error) {
 		pageToken = page.Data.PageToken
 	}
 	return out, nil
-}
-
-// rootDepartmentID resolves the tenant's root department id, which scopes the
-// full user listing.
-func (c *Client) rootDepartmentID(ctx context.Context) (string, error) {
-	var out struct {
-		Data struct {
-			Tenant struct {
-				RootDepartmentID string `json:"root_department_id"`
-			} `json:"tenant"`
-		} `json:"data"`
-	}
-	if err := c.getJSONDecodeContext(ctx, "https://open.feishu.cn/open-apis/contact/v3/tenant", &out); err != nil {
-		return "", err
-	}
-	if out.Data.Tenant.RootDepartmentID == "" {
-		return "", errors.New("lark tenant lookup returned no root department")
-	}
-	return out.Data.Tenant.RootDepartmentID, nil
 }
 
 func isAllDigits(value string) bool {

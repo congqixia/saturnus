@@ -178,3 +178,74 @@ func TestUpdateTaskBody(t *testing.T) {
 		t.Fatal("expected no payload for empty input")
 	}
 }
+
+// TestCustomAttrValueShape locks the contact API's custom_attrs entry shape:
+// the value is a nested object and TEXT fields carry the text in value.text.
+func TestCustomAttrValueShape(t *testing.T) {
+	raw := []byte(`{
+		"code": 0,
+		"data": {
+			"user": {
+				"custom_attrs": [
+					{"type": "TEXT", "id": "C-github", "value": {"text": "  @octo  "}},
+					{"type": "HREF", "id": "C-site", "value": {"url": "https://example.com", "text": "home"}}
+				]
+			}
+		}
+	}`)
+	var out struct {
+		Data struct {
+			User struct {
+				CustomAttrs []userCustomAttr `json:"custom_attrs"`
+			} `json:"user"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data.User.CustomAttrs) != 2 {
+		t.Fatalf("got %d attrs, want 2", len(out.Data.User.CustomAttrs))
+	}
+	if out.Data.User.CustomAttrs[0].ID != "C-github" || strings.TrimSpace(out.Data.User.CustomAttrs[0].Value.Text) != "@octo" {
+		t.Fatalf("unexpected TEXT attr: %#v", out.Data.User.CustomAttrs[0])
+	}
+	// Non-TEXT fields carry their own fields but the same nested object; only
+	// the text accessor matters for GitHub logins.
+	if out.Data.User.CustomAttrs[1].ID != "C-site" || out.Data.User.CustomAttrs[1].Value.Text != "home" {
+		t.Fatalf("unexpected HREF attr: %#v", out.Data.User.CustomAttrs[1])
+	}
+}
+
+func TestCustomFieldDisplayName(t *testing.T) {
+	mk := func(entries ...struct {
+		Locale string `json:"locale"`
+		Value  string `json:"value"`
+	}) []struct {
+		Locale string `json:"locale"`
+		Value  string `json:"value"`
+	} {
+		return entries
+	}
+	if got := customFieldDisplayName(mk()); got != "" {
+		t.Fatalf("expected empty for no entries, got %q", got)
+	}
+	if got := customFieldDisplayName(mk(struct {
+		Locale string `json:"locale"`
+		Value  string `json:"value"`
+	}{Locale: "zh_cn", Value: "Github ID"})); got != "Github ID" {
+		t.Fatalf("zh_cn fallback = %q, want Github ID", got)
+	}
+	// en_us wins over zh_cn.
+	if got := customFieldDisplayName(mk(
+		struct {
+			Locale string `json:"locale"`
+			Value  string `json:"value"`
+		}{Locale: "zh_cn", Value: "Github ID"},
+		struct {
+			Locale string `json:"locale"`
+			Value  string `json:"value"`
+		}{Locale: "en_us", Value: "GitHub Login"},
+	)); got != "GitHub Login" {
+		t.Fatalf("en_us priority = %q, want GitHub Login", got)
+	}
+}
